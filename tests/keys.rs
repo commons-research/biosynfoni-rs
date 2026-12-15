@@ -1,14 +1,18 @@
 //! Named substructure keys through the public interface.
 
-use biosynfoni_rs::{Error, Molecule, OverlapAllowance, Rgb, SubstructureSet, Version};
+use std::collections::BTreeMap;
 
-fn ethanol_result_keys() -> SubstructureSet {
-    SubstructureSet::from_smarts([("carbon", "[#6]"), ("oxygen", "[#8]")]).unwrap()
+use biosynfoni_rs::{
+    Error, Molecule, OverlapAllowance, Pathway, Rgb, SubstructureSet, Version, highlight_mapping,
+};
+
+fn carbon_oxygen_set() -> SubstructureSet {
+    SubstructureSet::from_keys([("carbon", "[#6]"), ("oxygen", "[#8]")]).unwrap()
 }
 
 #[test]
 fn custom_keys_are_exposed_in_order_without_catalogue_entry() {
-    let set = ethanol_result_keys();
+    let set = carbon_oxygen_set();
     let ids: Vec<_> = set.keys().iter().map(|key| key.id()).collect();
     assert_eq!(ids, ["carbon", "oxygen"]);
     assert_eq!(set.keys()[1].smarts(), "[#8]");
@@ -18,7 +22,7 @@ fn custom_keys_are_exposed_in_order_without_catalogue_entry() {
 
 #[test]
 fn keyed_iteration_and_lookup_return_the_keys_matches() {
-    let set = ethanol_result_keys();
+    let set = carbon_oxygen_set();
     let ethanol: Molecule = "CCO".parse().unwrap();
     let result = set.biosynfoni(&ethanol, OverlapAllowance::ALL);
 
@@ -37,7 +41,7 @@ fn keyed_iteration_and_lookup_return_the_keys_matches() {
 #[test]
 fn duplicate_custom_id_is_rejected_naming_the_id() {
     let error =
-        SubstructureSet::from_smarts([("x", "[#6]"), ("y", "[#8]"), ("x", "[#7]")]).unwrap_err();
+        SubstructureSet::from_keys([("x", "[#6]"), ("y", "[#8]"), ("x", "[#7]")]).unwrap_err();
     assert!(
         matches!(&error, Error::DuplicateKey(id) if id == "x"),
         "{error}"
@@ -47,7 +51,7 @@ fn duplicate_custom_id_is_rejected_naming_the_id() {
 
 #[test]
 fn invalid_custom_smarts_keeps_its_error() {
-    let error = SubstructureSet::from_smarts([("bad", "[#6")]).unwrap_err();
+    let error = SubstructureSet::from_keys([("bad", "[#6")]).unwrap_err();
     assert!(matches!(error, Error::InvalidSmarts { .. }));
 }
 
@@ -64,46 +68,101 @@ fn version_sets_carry_catalogue_keys_in_version_order() {
     }
 }
 
-fn assert_highlight_follows_keys(smiles: &str, overlap: OverlapAllowance) {
-    let set = SubstructureSet::for_version(Version::default()).unwrap();
-    let molecule: Molecule = smiles.parse().unwrap();
-    let result = set.biosynfoni(&molecule, overlap);
-    let mapping = result.highlight_mapping(&molecule);
+#[test]
+fn highlighting_colours_each_atom_and_bond_by_its_keys_pathway() {
+    // Phenylalanine: the phenylpropane unit (ring atoms 0-5, side chain 6, 7, 9)
+    // is shikimate; the amine nitrogen (8) is an amino acid on its own.
+    let molecule: Molecule = "c1ccccc1CC(N)C(=O)O".parse().unwrap();
+    let mapping = highlight_mapping(&molecule);
+    let shikimate = Pathway::Shikimate.colour();
+    let amino_acid = Pathway::AminoAcid.colour();
 
-    // Later keys win ties, so iterating in order and overwriting gives the expectation.
-    let mut atoms = std::collections::BTreeMap::new();
-    let mut bonds = std::collections::BTreeMap::new();
-    for (key, matches) in result.iter() {
-        for m in matches {
-            for &a in m.iter() {
-                atoms.insert(a, key.colour());
-                for &b in m.iter().filter(|&&b| a < b) {
-                    if mapping.bonds.contains_key(&(a, b)) {
-                        bonds.insert((a, b), key.colour());
-                    }
-                }
-            }
-        }
-    }
-    assert!(!atoms.is_empty());
+    let mut atoms: BTreeMap<usize, Rgb> = [0, 1, 2, 3, 4, 5, 6, 7, 9]
+        .into_iter()
+        .map(|atom| (atom, shikimate))
+        .collect();
+    atoms.insert(8, amino_acid);
     assert_eq!(mapping.atoms, atoms);
+
+    let bonds: BTreeMap<(usize, usize), Rgb> = [
+        (0, 1),
+        (0, 5),
+        (1, 2),
+        (2, 3),
+        (3, 4),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 9),
+    ]
+    .into_iter()
+    .map(|bond| (bond, shikimate))
+    .collect();
     assert_eq!(mapping.bonds, bonds);
-    assert!(!mapping.bonds.is_empty());
 }
 
 #[test]
-fn highlighting_assigns_each_matched_atom_its_keys_pathway_colour() {
-    assert_highlight_follows_keys("CC(=O)CC=O", OverlapAllowance::NONE);
-    assert_highlight_follows_keys("CC(=O)CC=O", OverlapAllowance::ALL);
+fn highlighting_a_default_version_result_colours_acetyl_units_as_acetate() {
+    // Two separate acetyl units: both acetate, no bond between them.
+    let molecule: Molecule = "CC(=O)CC=O".parse().unwrap();
+    let set = SubstructureSet::for_version(Version::default()).unwrap();
+    let mapping = set
+        .biosynfoni(&molecule, OverlapAllowance::NONE)
+        .highlight_mapping(&molecule);
+    let acetate = Pathway::Acetate.colour();
+    assert_eq!(mapping.atoms, (0..6).map(|atom| (atom, acetate)).collect());
+    assert_eq!(
+        mapping.bonds,
+        [(0, 1), (1, 2), (3, 4), (4, 5)]
+            .into_iter()
+            .map(|bond| (bond, acetate))
+            .collect()
+    );
 }
 
 #[test]
 fn highlighting_a_custom_set_result_is_grey() {
     let ethanol: Molecule = "CCO".parse().unwrap();
-    let mapping = ethanol_result_keys()
+    let mapping = carbon_oxygen_set()
         .biosynfoni(&ethanol, OverlapAllowance::NONE)
         .highlight_mapping(&ethanol);
     assert_eq!(mapping.atoms.len(), 3);
     assert!(mapping.atoms.values().all(|c| *c == Rgb::GREY));
     assert!(mapping.bonds.values().all(|c| *c == Rgb::GREY));
+}
+
+#[test]
+fn results_compare_by_keys_and_matches() {
+    let set = carbon_oxygen_set();
+    let same_keys = carbon_oxygen_set();
+    let other_keys =
+        SubstructureSet::from_keys([("carbon", "[#6]"), ("nitrogen", "[#7]")]).unwrap();
+    let ethanol: Molecule = "CCO".parse().unwrap();
+    let methanol: Molecule = "CO".parse().unwrap();
+
+    let result = set.biosynfoni(&ethanol, OverlapAllowance::ALL);
+    assert_eq!(result, set.biosynfoni(&ethanol, OverlapAllowance::ALL));
+    assert_eq!(
+        result,
+        same_keys.biosynfoni(&ethanol, OverlapAllowance::ALL)
+    );
+    assert_ne!(result, set.biosynfoni(&methanol, OverlapAllowance::ALL));
+    assert_ne!(
+        result,
+        other_keys.biosynfoni(&ethanol, OverlapAllowance::ALL)
+    );
+}
+
+#[test]
+fn keys_compare_by_id_smarts_and_catalogue_entry() {
+    let set = carbon_oxygen_set();
+    assert_eq!(set.keys()[0], carbon_oxygen_set().keys()[0]);
+    assert_ne!(set.keys()[0], set.keys()[1]);
+
+    let renamed = SubstructureSet::from_keys([("c", "[#6]")]).unwrap();
+    assert_ne!(set.keys()[0], renamed.keys()[0]);
+
+    let version = SubstructureSet::default_version();
+    assert_eq!(version.keys()[0], version.keys()[0].clone());
+    assert_ne!(version.keys()[0], version.keys()[1]);
 }

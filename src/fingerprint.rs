@@ -1,5 +1,6 @@
 //! Substructure detection and the Biosynfoni count fingerprint.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -48,55 +49,70 @@ impl Default for OverlapAllowance {
 /// One substructure key of a [`SubstructureSet`]: an id, a SMARTS pattern and a
 /// highlight colour.
 ///
-/// Catalogue keys, built from a [`Version`], borrow their
+/// Catalogue keys, built from a [`Version`], borrow their id, SMARTS and
 /// [`Substructure`] catalogue entry; custom keys own their id and SMARTS and
 /// have no catalogue entry.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct SubstructureKey {
-    source: KeySource,
+    id: Cow<'static, str>,
+    smarts: Cow<'static, str>,
+    entry: Option<&'static Substructure>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum KeySource {
-    Catalogue(&'static Substructure),
-    Custom { id: String, smarts: String },
+/// Keys are equal when id, SMARTS and catalogue entry (by identity) agree.
+impl PartialEq for SubstructureKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.smarts == other.smarts
+            && match (self.entry, other.entry) {
+                (Some(a), Some(b)) => std::ptr::eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
+
+impl Eq for SubstructureKey {}
 
 impl SubstructureKey {
+    fn catalogue(entry: &'static Substructure) -> Self {
+        Self {
+            id: Cow::Borrowed(entry.id),
+            smarts: Cow::Borrowed(entry.smarts),
+            entry: Some(entry),
+        }
+    }
+
+    fn custom(id: &str, smarts: &str) -> Self {
+        Self {
+            id: Cow::Owned(id.to_owned()),
+            smarts: Cow::Owned(smarts.to_owned()),
+            entry: None,
+        }
+    }
+
     /// Unique identifier within its set.
     #[must_use]
     pub fn id(&self) -> &str {
-        match &self.source {
-            KeySource::Catalogue(entry) => entry.id,
-            KeySource::Custom { id, .. } => id,
-        }
+        &self.id
     }
 
     /// SMARTS pattern.
     #[must_use]
     pub fn smarts(&self) -> &str {
-        match &self.source {
-            KeySource::Catalogue(entry) => entry.smarts,
-            KeySource::Custom { smarts, .. } => smarts,
-        }
+        &self.smarts
     }
 
     /// Highlight colour: the pathway colour of a catalogue key, grey for a custom key.
     #[must_use]
     pub fn colour(&self) -> Rgb {
-        match &self.source {
-            KeySource::Catalogue(entry) => entry.colour(),
-            KeySource::Custom { .. } => Rgb::GREY,
-        }
+        self.entry.map_or(Rgb::GREY, Substructure::colour)
     }
 
     /// The catalogue entry of a catalogue key; `None` for a custom key.
     #[must_use]
     pub fn substructure(&self) -> Option<&'static Substructure> {
-        match &self.source {
-            KeySource::Catalogue(entry) => Some(entry),
-            KeySource::Custom { .. } => None,
-        }
+        self.entry
     }
 }
 
@@ -137,9 +153,7 @@ impl SubstructureSet {
         // Catalogue ids are unique, so no duplicate check is needed.
         let keys: Vec<SubstructureKey> = version
             .substructures()
-            .map(|entry| SubstructureKey {
-                source: KeySource::Catalogue(entry),
-            })
+            .map(SubstructureKey::catalogue)
             .collect();
         let queries = keys
             .iter()
@@ -160,7 +174,7 @@ impl SubstructureSet {
     /// [`Error::DuplicateKey`] when an id repeats,
     /// [`Error::InvalidSmarts`] when a pattern does not parse,
     /// [`Error::UnsupportedSmarts`] when smarts-rs cannot match it.
-    pub fn from_smarts<I, A, B>(keys: I) -> Result<Self, Error>
+    pub fn from_keys<I, A, B>(keys: I) -> Result<Self, Error>
     where
         I: IntoIterator<Item = (A, B)>,
         A: AsRef<str>,
@@ -176,12 +190,7 @@ impl SubstructureSet {
                 return Err(Error::DuplicateKey(id.to_owned()));
             }
             set.queries.push(compile(smarts)?);
-            set.keys.push(SubstructureKey {
-                source: KeySource::Custom {
-                    id: id.to_owned(),
-                    smarts: smarts.to_owned(),
-                },
-            });
+            set.keys.push(SubstructureKey::custom(id, smarts));
         }
         Ok(set)
     }
@@ -265,6 +274,17 @@ pub struct Biosynfoni<'set> {
     matches: Vec<Vec<Box<[usize]>>>,
     atom_count: usize,
 }
+
+/// Results are equal when their sets have equal keys and every match agrees.
+impl PartialEq for Biosynfoni<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        (std::ptr::eq(self.set, other.set) || self.set.keys == other.set.keys)
+            && self.atom_count == other.atom_count
+            && self.matches == other.matches
+    }
+}
+
+impl Eq for Biosynfoni<'_> {}
 
 impl<'set> Biosynfoni<'set> {
     /// Per substructure key, the accepted matches as target atom ids in query atom order.

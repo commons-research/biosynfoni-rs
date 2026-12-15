@@ -68,8 +68,8 @@ impl Pathway {
 
 /// A catalogue entry: a SMARTS pattern plus its biosynthetic annotations.
 ///
-/// Distinct from a [`SubstructureKey`](crate::SubstructureKey), the named
-/// pattern of a substructure set, which may also be custom.
+/// Distinct from a [`SubstructureKey`](crate::SubstructureKey), the substructure
+/// key of a substructure set, which is either derived from the catalogue or custom.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Substructure {
     /// Unique identifier, e.g. `d_isoprene_5`.
@@ -824,11 +824,23 @@ pub static SUBSTRUCTURES: &[Substructure] = &[
 mod tests {
     use super::*;
 
+    fn first_duplicate(mut ids: Vec<&'static str>) -> Option<&'static str> {
+        ids.sort_unstable();
+        ids.windows(2)
+            .find_map(|pair| (pair[0] == pair[1]).then_some(pair[0]))
+    }
+
     #[test]
     fn catalogue_ids_are_unique() {
-        let mut ids: Vec<_> = SUBSTRUCTURES.iter().map(|s| s.id).collect();
-        ids.sort_unstable();
-        let duplicate = ids.windows(2).find(|pair| pair[0] == pair[1]);
+        let duplicate = first_duplicate(SUBSTRUCTURES.iter().map(|s| s.id).collect());
         assert!(duplicate.is_none(), "duplicate catalogue id: {duplicate:?}");
+    }
+
+    #[test]
+    fn version_ids_are_unique() {
+        for version in crate::Version::ALL {
+            let duplicate = first_duplicate(version.substructure_ids().to_vec());
+            assert!(duplicate.is_none(), "{version}: duplicate id {duplicate:?}");
+        }
     }
 }

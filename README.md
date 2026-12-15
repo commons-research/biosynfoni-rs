@@ -70,7 +70,7 @@ Custom substructure keys from `(id, SMARTS)` pairs, read back by key (duplicate 
 ```rust
 use biosynfoni_rs::{Molecule, OverlapAllowance, SubstructureSet};
 
-let set = SubstructureSet::from_smarts([("carbon", "[#6]"), ("oxygen", "[#8]")])?;
+let set = SubstructureSet::from_keys([("carbon", "[#6]"), ("oxygen", "[#8]")])?;
 let molecule: Molecule = "CCO".parse()?;
 assert_eq!(set.fingerprint(&molecule), vec![2, 1]);
 

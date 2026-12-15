@@ -18,7 +18,7 @@
 //! assert_eq!(result.coverage(), 1.0);
 //!
 //! // Custom keys are named; results are read by key.
-//! let set = SubstructureSet::from_smarts([("carbon", "[#6]"), ("oxygen", "[#8]")]).unwrap();
+//! let set = SubstructureSet::from_keys([("carbon", "[#6]"), ("oxygen", "[#8]")]).unwrap();
 //! let ethanol: Molecule = "CCO".parse().unwrap();
 //! let result = set.biosynfoni(&ethanol, OverlapAllowance::ALL);
 //! assert_eq!(result.matches_for("carbon").map(<[_]>::len), Some(2));

@@ -2,7 +2,7 @@
 
 mod rdkit_reference;
 
-use biosynfoni_rs::{Biosynfoni, Molecule, OverlapAllowance, SubstructureSet};
+use biosynfoni_rs::{Molecule, OverlapAllowance, SubstructureKey, SubstructureSet};
 use rdkit_reference::CASES;
 
 fn target(smiles: &str) -> Molecule {
@@ -12,16 +12,21 @@ fn target(smiles: &str) -> Molecule {
 fn diff(
     label: &str,
     smiles: &str,
-    result: &Biosynfoni<'_>,
+    keys: &[SubstructureKey],
     got: &[usize],
     want: &[usize],
 ) -> Option<String> {
     assert_eq!(got.len(), want.len(), "{label} {smiles}: length mismatch");
-    let mismatches: Vec<String> = result
+    assert_eq!(
+        keys.len(),
+        got.len(),
+        "{label} {smiles}: key count mismatch"
+    );
+    let mismatches: Vec<String> = keys
         .iter()
         .zip(got.iter().zip(want))
         .filter(|(_, (g, w))| g != w)
-        .map(|((key, _), (g, w))| format!("{}: got {g}, want {w}", key.id()))
+        .map(|(key, (g, w))| format!("{}: got {g}, want {w}", key.id()))
         .collect();
     (!mismatches.is_empty()).then(|| format!("{label} {smiles}: {}", mismatches.join("; ")))
 }
@@ -35,7 +40,13 @@ fn full_overlap_fingerprint_and_coverage_match_rdkit() {
         let fast = set.fingerprint(&target);
         let result = set.biosynfoni(&target, OverlapAllowance::ALL);
         assert_eq!(fast, result.fingerprint(), "{}", case.smiles);
-        failures.extend(diff("full", case.smiles, &result, &fast, &case.fingerprint));
+        failures.extend(diff(
+            "full",
+            case.smiles,
+            set.keys(),
+            &fast,
+            &case.fingerprint,
+        ));
         if (result.coverage() - case.coverage).abs() > 1e-9 {
             failures.push(format!(
                 "coverage {}: got {}, want {}",
@@ -60,7 +71,7 @@ fn inter_blocked_fingerprint_matches_rdkit() {
         .filter_map(|case| {
             let result = set.biosynfoni(&target(case.smiles), overlap);
             let got = result.fingerprint();
-            diff("inter", case.smiles, &result, &got, &case.inter_blocked)
+            diff("inter", case.smiles, set.keys(), &got, &case.inter_blocked)
         })
         .collect();
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
@@ -84,7 +95,7 @@ fn blocked_fingerprint_and_coverage_match_rdkit() {
         failures.extend(diff(
             "blocked",
             case.smiles,
-            &result,
+            set.keys(),
             &result.fingerprint(),
             &case.blocked,
         ));
