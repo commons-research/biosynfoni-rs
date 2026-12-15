@@ -69,7 +69,8 @@ fn inter_blocked_fingerprint_matches_rdkit() {
     let failures: Vec<String> = CASES
         .iter()
         .filter_map(|case| {
-            let result = set.biosynfoni(&target(case.smiles), overlap);
+            let molecule = target(case.smiles);
+            let result = set.biosynfoni(&molecule, overlap);
             let got = result.fingerprint();
             diff("inter", case.smiles, set.keys(), &got, &case.inter_blocked)
         })
@@ -91,7 +92,8 @@ fn blocked_fingerprint_and_coverage_match_rdkit() {
         if BLOCKING_ORDER_DIVERGENCE.contains(&case.smiles) {
             continue;
         }
-        let result = set.biosynfoni(&target(case.smiles), OverlapAllowance::NONE);
+        let molecule = target(case.smiles);
+        let result = set.biosynfoni(&molecule, OverlapAllowance::NONE);
         failures.extend(diff(
             "blocked",
             case.smiles,

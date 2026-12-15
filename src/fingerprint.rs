@@ -231,7 +231,11 @@ impl SubstructureSet {
 
     /// Detects every substructure in `molecule` and filters the matches by `overlap`.
     #[must_use]
-    pub fn biosynfoni(&self, molecule: &Molecule, overlap: OverlapAllowance) -> Biosynfoni<'_> {
+    pub fn biosynfoni<'a>(
+        &'a self,
+        molecule: &'a Molecule,
+        overlap: OverlapAllowance,
+    ) -> Biosynfoni<'a> {
         let mut matches: Vec<Vec<Box<[usize]>>> = self
             .queries
             .iter()
@@ -250,8 +254,8 @@ impl SubstructureSet {
         filter_overlap(&mut matches, molecule.atom_count(), overlap);
         Biosynfoni {
             set: self,
+            molecule,
             matches,
-            atom_count: molecule.atom_count(),
         }
     }
 }
@@ -266,27 +270,27 @@ pub fn fingerprint(smiles: &str) -> Result<Vec<usize>, Error> {
     Ok(SubstructureSet::default_version().fingerprint(&molecule))
 }
 
-/// Substructure matches of one molecule, borrowing the [`SubstructureSet`] that
-/// produced them. Positional outputs follow the set's key order.
+/// Substructure matches of one molecule, borrowing the [`SubstructureSet`] and
+/// the [`Molecule`] that produced them. Positional outputs follow the set's key order.
 #[derive(Debug, Clone)]
-pub struct Biosynfoni<'set> {
-    set: &'set SubstructureSet,
+pub struct Biosynfoni<'a> {
+    set: &'a SubstructureSet,
+    molecule: &'a Molecule,
     matches: Vec<Vec<Box<[usize]>>>,
-    atom_count: usize,
 }
 
 /// Results are equal when their sets have equal keys and every match agrees.
 impl PartialEq for Biosynfoni<'_> {
     fn eq(&self, other: &Self) -> bool {
         (std::ptr::eq(self.set, other.set) || self.set.keys == other.set.keys)
-            && self.atom_count == other.atom_count
+            && self.molecule.atom_count() == other.molecule.atom_count()
             && self.matches == other.matches
     }
 }
 
 impl Eq for Biosynfoni<'_> {}
 
-impl<'set> Biosynfoni<'set> {
+impl<'a> Biosynfoni<'a> {
     /// Per substructure key, the accepted matches as target atom ids in query atom order.
     #[must_use]
     pub fn matches(&self) -> &[Vec<Box<[usize]>>] {
@@ -294,7 +298,7 @@ impl<'set> Biosynfoni<'set> {
     }
 
     /// Each substructure key with its accepted matches, in detection order.
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&'set SubstructureKey, &[Box<[usize]>])> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&'a SubstructureKey, &[Box<[usize]>])> {
         self.set
             .keys
             .iter()
@@ -329,13 +333,13 @@ impl<'set> Biosynfoni<'set> {
             .collect()
     }
 
-    fn covered_atoms<'a>(&self, matches: impl Iterator<Item = &'a Box<[usize]>>) -> f64 {
-        let mut covered = vec![false; self.atom_count];
+    fn covered_atoms<'m>(&self, matches: impl Iterator<Item = &'m Box<[usize]>>) -> f64 {
+        let mut covered = vec![false; self.molecule.atom_count()];
         for &atom in matches.flat_map(|m| m.iter()) {
             covered[atom] = true;
         }
         let count = covered.iter().filter(|&&c| c).count();
-        count as f64 / self.atom_count as f64
+        count as f64 / self.molecule.atom_count() as f64
     }
 
     /// Atoms and bonds of the accepted matches, coloured per substructure key.
@@ -344,8 +348,8 @@ impl<'set> Biosynfoni<'set> {
     /// matches overlap, the later substructure key's colour wins. Colours
     /// come from [`SubstructureKey::colour`].
     #[must_use]
-    pub fn highlight_mapping(&self, molecule: &Molecule) -> HighlightMapping {
-        let smiles = molecule.smiles();
+    pub fn highlight_mapping(&self) -> HighlightMapping {
+        let smiles = self.molecule.smiles();
         let mut mapping = HighlightMapping::default();
         for (key, sub_matches) in self.iter() {
             let colour = key.colour();
@@ -381,7 +385,7 @@ pub struct HighlightMapping {
 pub fn highlight_mapping(molecule: &Molecule) -> HighlightMapping {
     SubstructureSet::default_version()
         .biosynfoni(molecule, OverlapAllowance::NONE)
-        .highlight_mapping(molecule)
+        .highlight_mapping()
 }
 
 /// Greedy overlap filtering in detection order. Within one key, earlier
