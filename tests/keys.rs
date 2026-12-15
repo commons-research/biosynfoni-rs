@@ -64,21 +64,46 @@ fn version_sets_carry_catalogue_keys_in_version_order() {
     }
 }
 
-#[test]
-fn highlighting_uses_each_keys_colour() {
+fn assert_highlight_follows_keys(smiles: &str, overlap: OverlapAllowance) {
     let set = SubstructureSet::for_version(Version::default()).unwrap();
-    let molecule: Molecule = "CC(=O)CC=O".parse().unwrap();
-    let result = set.biosynfoni(&molecule, OverlapAllowance::NONE);
+    let molecule: Molecule = smiles.parse().unwrap();
+    let result = set.biosynfoni(&molecule, overlap);
     let mapping = result.highlight_mapping(&molecule);
-    assert!(!mapping.atoms.is_empty());
-    for colour in mapping.atoms.values() {
-        assert!(set.keys().iter().any(|key| key.colour() == *colour));
-    }
 
-    let custom = ethanol_result_keys();
+    // Later keys win ties, so iterating in order and overwriting gives the expectation.
+    let mut atoms = std::collections::BTreeMap::new();
+    let mut bonds = std::collections::BTreeMap::new();
+    for (key, matches) in result.iter() {
+        for m in matches {
+            for &a in m.iter() {
+                atoms.insert(a, key.colour());
+                for &b in m.iter().filter(|&&b| a < b) {
+                    if mapping.bonds.contains_key(&(a, b)) {
+                        bonds.insert((a, b), key.colour());
+                    }
+                }
+            }
+        }
+    }
+    assert!(!atoms.is_empty());
+    assert_eq!(mapping.atoms, atoms);
+    assert_eq!(mapping.bonds, bonds);
+    assert!(!mapping.bonds.is_empty());
+}
+
+#[test]
+fn highlighting_assigns_each_matched_atom_its_keys_pathway_colour() {
+    assert_highlight_follows_keys("CC(=O)CC=O", OverlapAllowance::NONE);
+    assert_highlight_follows_keys("CC(=O)CC=O", OverlapAllowance::ALL);
+}
+
+#[test]
+fn highlighting_a_custom_set_result_is_grey() {
     let ethanol: Molecule = "CCO".parse().unwrap();
-    let mapping = custom
+    let mapping = ethanol_result_keys()
         .biosynfoni(&ethanol, OverlapAllowance::NONE)
         .highlight_mapping(&ethanol);
-    assert!(mapping.atoms.values().all(|colour| *colour == Rgb::GREY));
+    assert_eq!(mapping.atoms.len(), 3);
+    assert!(mapping.atoms.values().all(|c| *c == Rgb::GREY));
+    assert!(mapping.bonds.values().all(|c| *c == Rgb::GREY));
 }
