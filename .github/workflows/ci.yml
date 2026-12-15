@@ -17,9 +17,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --all-features -- -D warnings
-      - run: cargo test --all-features
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just check
 
   semver:
     if: github.event_name == 'pull_request'
@@ -32,6 +33,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-semver-checks
-      # Fails when the public API breaks without a matching version bump.
-      - run: cargo semver-checks check-release --baseline-rev origin/${{ github.base_ref }}
+          tool: cargo-semver-checks,just
+      - run: just semver origin/${{ github.base_ref }}
