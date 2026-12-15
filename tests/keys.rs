@@ -108,7 +108,7 @@ fn highlighting_a_default_version_result_colours_acetyl_units_as_acetate() {
     let set = SubstructureSet::for_version(Version::default()).unwrap();
     let mapping = set
         .biosynfoni(&molecule, OverlapAllowance::NONE)
-        .highlight_mapping(&molecule);
+        .highlight_mapping();
     let acetate = Pathway::Acetate.colour();
     assert_eq!(mapping.atoms, (0..6).map(|atom| (atom, acetate)).collect());
     assert_eq!(
@@ -125,7 +125,7 @@ fn highlighting_a_custom_set_result_is_grey() {
     let ethanol: Molecule = "CCO".parse().unwrap();
     let mapping = carbon_oxygen_set()
         .biosynfoni(&ethanol, OverlapAllowance::NONE)
-        .highlight_mapping(&ethanol);
+        .highlight_mapping();
     assert_eq!(mapping.atoms.len(), 3);
     assert!(mapping.atoms.values().all(|c| *c == Rgb::GREY));
     assert!(mapping.bonds.values().all(|c| *c == Rgb::GREY));
