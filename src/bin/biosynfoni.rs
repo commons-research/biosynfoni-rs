@@ -247,9 +247,10 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     fs::write(&inputs, args.input.join("\n")).with_context(|| format!("writing {inputs}"))?;
 
     let smarts_path = format!("{}.smarts", outfile_namer(&format!("version_{version}")));
-    let smarts: String = version
-        .substructures()
-        .map(|s| format!("{}\t{}\n", s.id, s.smarts))
+    let smarts: String = set
+        .keys()
+        .iter()
+        .map(|key| format!("{}\t{}\n", key.id(), key.smarts()))
         .collect();
     fs::write(&smarts_path, smarts).with_context(|| format!("writing {smarts_path}"))?;
 
