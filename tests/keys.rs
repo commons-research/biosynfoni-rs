@@ -33,9 +33,38 @@ fn keyed_iteration_and_lookup_return_the_keys_matches() {
     assert_eq!(counts, [("carbon", 2), ("oxygen", 1)]);
 
     let oxygen = result.matches_for("oxygen").unwrap();
-    assert_eq!(oxygen, [Box::<[usize]>::from([2])]);
+    assert_eq!(oxygen.len(), 1);
+    assert!(!oxygen.is_empty());
+    assert_eq!(oxygen.get(0), Some(&[2][..]));
+    assert_eq!(oxygen.get(1), None);
     assert_eq!(result.matches_for("carbon").unwrap().len(), 2);
     assert!(result.matches_for("nitrogen").is_none());
+}
+
+#[test]
+fn matches_iterate_atom_ids_in_query_atom_order() {
+    let set = SubstructureSet::from_keys([("carbonyl", "[#6]=[#8]")]).unwrap();
+    let acetaldehyde: Molecule = "CC=O".parse().unwrap();
+    let result = set.biosynfoni(&acetaldehyde, OverlapAllowance::ALL);
+    let matches = result.matches_for("carbonyl").unwrap();
+
+    let iter = matches.iter();
+    assert_eq!(iter.len(), 1);
+    assert_eq!(iter.collect::<Vec<_>>(), [&[1, 2][..]]);
+
+    let mut looped = Vec::new();
+    for atoms in matches {
+        looped.push(atoms.to_vec());
+    }
+    assert_eq!(looped, [[1, 2]]);
+}
+
+#[test]
+fn zero_atom_pattern_is_rejected_by_smarts_rs() {
+    // smarts-rs refuses patterns without atoms, so no key can have an empty
+    // query; a zero-atom view is unreachable through the public interface.
+    let error = SubstructureSet::from_keys([("nothing", "")]).unwrap_err();
+    assert!(matches!(error, Error::InvalidSmarts { .. }), "{error}");
 }
 
 #[test]

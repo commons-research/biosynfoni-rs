@@ -75,7 +75,8 @@ let molecule: Molecule = "CCO".parse()?;
 assert_eq!(set.fingerprint(&molecule), vec![2, 1]);
 
 let result = set.biosynfoni(&molecule, OverlapAllowance::ALL);
-assert_eq!(result.matches_for("oxygen").map(<[_]>::len), Some(1));
+assert_eq!(result.matches_for("oxygen").map(|m| m.len()), Some(1));
+assert_eq!(result.matches_for("oxygen").and_then(|m| m.get(0)), Some(&[2][..]));
 assert!(result.matches_for("nitrogen").is_none());
 # Ok::<(), biosynfoni_rs::Error>(())
 ```
