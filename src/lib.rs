@@ -16,6 +16,13 @@
 //! let molecule: Molecule = "CC(=O)CC=O".parse().unwrap();
 //! let result = SubstructureSet::default_version().biosynfoni(&molecule, OverlapAllowance::NONE);
 //! assert_eq!(result.coverage(), 1.0);
+//!
+//! // Custom keys are named; results are read by key.
+//! let set = SubstructureSet::from_smarts([("carbon", "[#6]"), ("oxygen", "[#8]")]).unwrap();
+//! let ethanol: Molecule = "CCO".parse().unwrap();
+//! let result = set.biosynfoni(&ethanol, OverlapAllowance::ALL);
+//! assert_eq!(result.matches_for("carbon").map(<[_]>::len), Some(2));
+//! assert!(result.matches_for("nitrogen").is_none());
 //! ```
 //!
 //! Atom ids in matches and highlight mappings index [`Molecule::smiles`].
@@ -30,8 +37,8 @@ mod version;
 
 pub use error::Error;
 pub use fingerprint::{
-    Biosynfoni, HighlightMapping, MAX_MATCHES_PER_SUBSTRUCTURE, OverlapAllowance, SubstructureSet,
-    fingerprint, highlight_mapping,
+    Biosynfoni, HighlightMapping, MAX_MATCHES_PER_SUBSTRUCTURE, OverlapAllowance, SubstructureKey,
+    SubstructureSet, fingerprint, highlight_mapping,
 };
 pub use molecule::Molecule;
 pub use smiles_rs::Smiles;

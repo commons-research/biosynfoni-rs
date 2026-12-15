@@ -66,7 +66,10 @@ impl Pathway {
     }
 }
 
-/// One substructure key: a SMARTS pattern plus its annotations.
+/// A catalogue entry: a SMARTS pattern plus its biosynthetic annotations.
+///
+/// Distinct from a [`SubstructureKey`](crate::SubstructureKey), the named
+/// pattern of a substructure set, which may also be custom.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Substructure {
     /// Unique identifier, e.g. `d_isoprene_5`.
@@ -816,3 +819,16 @@ pub static SUBSTRUCTURES: &[Substructure] = &[
         ideal_detection_order: 0.0,
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalogue_ids_are_unique() {
+        let mut ids: Vec<_> = SUBSTRUCTURES.iter().map(|s| s.id).collect();
+        ids.sort_unstable();
+        let duplicate = ids.windows(2).find(|pair| pair[0] == pair[1]);
+        assert!(duplicate.is_none(), "duplicate catalogue id: {duplicate:?}");
+    }
+}

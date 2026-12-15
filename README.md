@@ -34,9 +34,9 @@ let result = set.biosynfoni(&molecule, OverlapAllowance::NONE);
 
 assert_eq!(result.fingerprint().len(), set.len());
 assert_eq!(result.coverage(), 1.0);
-for (key, matches) in result.matches().iter().enumerate() {
+for (key, matches) in result.iter() {
     for atoms in matches {
-        println!("key {key}: atoms {atoms:?}");
+        println!("{}: atoms {atoms:?}", key.id());
     }
 }
 # Ok::<(), biosynfoni_rs::Error>(())
@@ -65,14 +65,18 @@ assert!(cosine(&a, &b).is_some());
 # Ok::<(), biosynfoni_rs::Error>(())
 ```
 
-Custom substructure keys from SMARTS:
+Custom substructure keys from `(id, SMARTS)` pairs, read back by key (duplicate ids are rejected):
 
 ```rust
-use biosynfoni_rs::{Molecule, SubstructureSet};
+use biosynfoni_rs::{Molecule, OverlapAllowance, SubstructureSet};
 
-let set = SubstructureSet::from_smarts(["[#6]", "[#8]"])?;
+let set = SubstructureSet::from_smarts([("carbon", "[#6]"), ("oxygen", "[#8]")])?;
 let molecule: Molecule = "CCO".parse()?;
 assert_eq!(set.fingerprint(&molecule), vec![2, 1]);
+
+let result = set.biosynfoni(&molecule, OverlapAllowance::ALL);
+assert_eq!(result.matches_for("oxygen").map(<[_]>::len), Some(1));
+assert!(result.matches_for("nitrogen").is_none());
 # Ok::<(), biosynfoni_rs::Error>(())
 ```
 

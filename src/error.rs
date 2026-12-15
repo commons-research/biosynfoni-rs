@@ -22,6 +22,8 @@ pub enum Error {
         /// Matcher error.
         source: SmartsMatchError,
     },
+    /// A custom substructure set repeats a key id.
+    DuplicateKey(String),
     /// No fingerprint version has this name.
     UnknownVersion(String),
 }
@@ -36,6 +38,7 @@ impl fmt::Display for Error {
             Self::UnsupportedSmarts { smarts, source } => {
                 write!(f, "unsupported SMARTS {smarts}: {source}")
             }
+            Self::DuplicateKey(id) => write!(f, "duplicate substructure key id: {id}"),
             Self::UnknownVersion(name) => write!(f, "unknown fingerprint version: {name}"),
         }
     }
@@ -45,7 +48,7 @@ impl core::error::Error for Error {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             // SmilesErrorWithSpan implements Display only; Display includes it.
-            Self::InvalidSmiles(_) | Self::UnknownVersion(_) => None,
+            Self::InvalidSmiles(_) | Self::DuplicateKey(_) | Self::UnknownVersion(_) => None,
             Self::InvalidSmarts { source, .. } => Some(source),
             Self::UnsupportedSmarts { source, .. } => Some(source),
         }

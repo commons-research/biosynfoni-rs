@@ -7,7 +7,7 @@ use smarts_rs::{CompiledQuery, QueryMol};
 
 use crate::Error;
 use crate::molecule::Molecule;
-use crate::substructures::Rgb;
+use crate::substructures::{Rgb, Substructure};
 use crate::version::Version;
 
 /// Matches kept per substructure, mirroring the `maxMatches` default of
@@ -45,12 +45,81 @@ impl Default for OverlapAllowance {
     }
 }
 
-/// Compiled substructure queries, in detection order.
+/// One substructure key of a [`SubstructureSet`]: an id, a SMARTS pattern and a
+/// highlight colour.
+///
+/// Catalogue keys, built from a [`Version`], borrow their
+/// [`Substructure`] catalogue entry; custom keys own their id and SMARTS and
+/// have no catalogue entry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubstructureKey {
+    source: KeySource,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum KeySource {
+    Catalogue(&'static Substructure),
+    Custom { id: String, smarts: String },
+}
+
+impl SubstructureKey {
+    /// Unique identifier within its set.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        match &self.source {
+            KeySource::Catalogue(entry) => entry.id,
+            KeySource::Custom { id, .. } => id,
+        }
+    }
+
+    /// SMARTS pattern.
+    #[must_use]
+    pub fn smarts(&self) -> &str {
+        match &self.source {
+            KeySource::Catalogue(entry) => entry.smarts,
+            KeySource::Custom { smarts, .. } => smarts,
+        }
+    }
+
+    /// Highlight colour: the pathway colour of a catalogue key, grey for a custom key.
+    #[must_use]
+    pub fn colour(&self) -> Rgb {
+        match &self.source {
+            KeySource::Catalogue(entry) => entry.colour(),
+            KeySource::Custom { .. } => Rgb::GREY,
+        }
+    }
+
+    /// The catalogue entry of a catalogue key; `None` for a custom key.
+    #[must_use]
+    pub fn substructure(&self) -> Option<&'static Substructure> {
+        match &self.source {
+            KeySource::Catalogue(entry) => Some(entry),
+            KeySource::Custom { .. } => None,
+        }
+    }
+}
+
+/// Compiled substructure keys, in detection order.
 ///
 /// Compile once and reuse across molecules.
 #[derive(Debug, Clone)]
 pub struct SubstructureSet {
+    keys: Vec<SubstructureKey>,
     queries: Vec<CompiledQuery>,
+}
+
+fn compile(smarts: &str) -> Result<CompiledQuery, Error> {
+    let query = smarts
+        .parse::<QueryMol>()
+        .map_err(|source| Error::InvalidSmarts {
+            smarts: smarts.to_owned(),
+            source,
+        })?;
+    CompiledQuery::new(query).map_err(|source| Error::UnsupportedSmarts {
+        smarts: smarts.to_owned(),
+        source,
+    })
 }
 
 static DEFAULT_SET: LazyLock<SubstructureSet> = LazyLock::new(|| {
@@ -59,17 +128,24 @@ static DEFAULT_SET: LazyLock<SubstructureSet> = LazyLock::new(|| {
 });
 
 impl SubstructureSet {
-    /// Compiles the substructure keys of `version`.
+    /// Compiles the catalogue keys of `version`, in the version's order.
     ///
     /// # Errors
     /// [`Error::InvalidSmarts`] or [`Error::UnsupportedSmarts`] when smarts-rs
     /// rejects a key.
     pub fn for_version(version: Version) -> Result<Self, Error> {
-        Self::from_smarts(
-            version
-                .substructures()
-                .map(|substructure| substructure.smarts),
-        )
+        // Catalogue ids are unique, so no duplicate check is needed.
+        let keys: Vec<SubstructureKey> = version
+            .substructures()
+            .map(|entry| SubstructureKey {
+                source: KeySource::Catalogue(entry),
+            })
+            .collect();
+        let queries = keys
+            .iter()
+            .map(|key| compile(key.smarts()))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { keys, queries })
     }
 
     /// Compiles the default version ([`Version::Full1103`]) once per process.
@@ -78,28 +154,42 @@ impl SubstructureSet {
         &DEFAULT_SET
     }
 
-    /// Compiles custom SMARTS patterns, in detection order.
+    /// Compiles custom `(id, SMARTS)` pairs, in detection order.
     ///
     /// # Errors
+    /// [`Error::DuplicateKey`] when an id repeats,
     /// [`Error::InvalidSmarts`] when a pattern does not parse,
     /// [`Error::UnsupportedSmarts`] when smarts-rs cannot match it.
-    pub fn from_smarts<'a>(smarts: impl IntoIterator<Item = &'a str>) -> Result<Self, Error> {
-        let queries = smarts
-            .into_iter()
-            .map(|smarts| {
-                let query = smarts
-                    .parse::<QueryMol>()
-                    .map_err(|source| Error::InvalidSmarts {
-                        smarts: smarts.to_owned(),
-                        source,
-                    })?;
-                CompiledQuery::new(query).map_err(|source| Error::UnsupportedSmarts {
+    pub fn from_smarts<I, A, B>(keys: I) -> Result<Self, Error>
+    where
+        I: IntoIterator<Item = (A, B)>,
+        A: AsRef<str>,
+        B: AsRef<str>,
+    {
+        let mut set = Self {
+            keys: Vec::new(),
+            queries: Vec::new(),
+        };
+        for (id, smarts) in keys {
+            let (id, smarts) = (id.as_ref(), smarts.as_ref());
+            if set.keys.iter().any(|key| key.id() == id) {
+                return Err(Error::DuplicateKey(id.to_owned()));
+            }
+            set.queries.push(compile(smarts)?);
+            set.keys.push(SubstructureKey {
+                source: KeySource::Custom {
+                    id: id.to_owned(),
                     smarts: smarts.to_owned(),
-                    source,
-                })
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Self { queries })
+                },
+            });
+        }
+        Ok(set)
+    }
+
+    /// The substructure keys, in detection order.
+    #[must_use]
+    pub fn keys(&self) -> &[SubstructureKey] {
+        &self.keys
     }
 
     /// Number of substructure keys, i.e. the fingerprint length.
@@ -132,7 +222,7 @@ impl SubstructureSet {
 
     /// Detects every substructure in `molecule` and filters the matches by `overlap`.
     #[must_use]
-    pub fn biosynfoni(&self, molecule: &Molecule, overlap: OverlapAllowance) -> Biosynfoni {
+    pub fn biosynfoni(&self, molecule: &Molecule, overlap: OverlapAllowance) -> Biosynfoni<'_> {
         let mut matches: Vec<Vec<Box<[usize]>>> = self
             .queries
             .iter()
@@ -150,6 +240,7 @@ impl SubstructureSet {
             .collect();
         filter_overlap(&mut matches, molecule.atom_count(), overlap);
         Biosynfoni {
+            set: self,
             matches,
             atom_count: molecule.atom_count(),
         }
@@ -166,18 +257,35 @@ pub fn fingerprint(smiles: &str) -> Result<Vec<usize>, Error> {
     Ok(SubstructureSet::default_version().fingerprint(&molecule))
 }
 
-/// Substructure matches of one molecule.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Biosynfoni {
+/// Substructure matches of one molecule, borrowing the [`SubstructureSet`] that
+/// produced them. Positional outputs follow the set's key order.
+#[derive(Debug, Clone)]
+pub struct Biosynfoni<'set> {
+    set: &'set SubstructureSet,
     matches: Vec<Vec<Box<[usize]>>>,
     atom_count: usize,
 }
 
-impl Biosynfoni {
+impl<'set> Biosynfoni<'set> {
     /// Per substructure key, the accepted matches as target atom ids in query atom order.
     #[must_use]
     pub fn matches(&self) -> &[Vec<Box<[usize]>>] {
         &self.matches
+    }
+
+    /// Each substructure key with its accepted matches, in detection order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&'set SubstructureKey, &[Box<[usize]>])> {
+        self.set
+            .keys
+            .iter()
+            .zip(self.matches.iter().map(Vec::as_slice))
+    }
+
+    /// The accepted matches of the key with this `id`; `None` for an unknown id.
+    #[must_use]
+    pub fn matches_for(&self, id: &str) -> Option<&[Box<[usize]>]> {
+        self.iter()
+            .find_map(|(key, matches)| (key.id() == id).then_some(matches))
     }
 
     /// Count fingerprint: number of accepted matches per substructure key.
@@ -213,20 +321,14 @@ impl Biosynfoni {
     /// Atoms and bonds of the accepted matches, coloured per substructure key.
     ///
     /// A bond is highlighted when both its atoms lie in the same match. When
-    /// matches overlap, the later substructure key's colour wins.
-    ///
-    /// # Panics
-    /// When `colours` does not hold one colour per substructure key.
+    /// matches overlap, the later substructure key's colour wins. Colours
+    /// come from [`SubstructureKey::colour`].
     #[must_use]
-    pub fn highlight_mapping(&self, molecule: &Molecule, colours: &[Rgb]) -> HighlightMapping {
-        assert_eq!(
-            colours.len(),
-            self.matches.len(),
-            "one colour per substructure key"
-        );
+    pub fn highlight_mapping(&self, molecule: &Molecule) -> HighlightMapping {
         let smiles = molecule.smiles();
         let mut mapping = HighlightMapping::default();
-        for (sub_matches, &colour) in self.matches.iter().zip(colours) {
+        for (key, sub_matches) in self.iter() {
+            let colour = key.colour();
             for sub_match in sub_matches {
                 for &atom in sub_match {
                     mapping.atoms.insert(atom, colour);
@@ -257,13 +359,9 @@ pub struct HighlightMapping {
 /// coloured by [`Substructure::colour`](crate::Substructure::colour).
 #[must_use]
 pub fn highlight_mapping(molecule: &Molecule) -> HighlightMapping {
-    let colours: Vec<Rgb> = Version::default()
-        .substructures()
-        .map(|substructure| substructure.colour())
-        .collect();
     SubstructureSet::default_version()
         .biosynfoni(molecule, OverlapAllowance::NONE)
-        .highlight_mapping(molecule, &colours)
+        .highlight_mapping(molecule)
 }
 
 /// Greedy overlap filtering in detection order. Within one key, earlier
