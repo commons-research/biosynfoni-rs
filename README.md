@@ -1,0 +1,96 @@
+# biosynfoni-rs
+
+Rust port of [Biosynfoni](https://github.com/lucinamay/biosynfoni), a biosynformatic count
+fingerprint for natural product research. Each position counts matches of one substructure
+key: a biosynthetic building block, sugar, coenzyme, amino acid, heteroatom group or carbon ring.
+
+SMILES parsing uses [smiles-rs](https://github.com/earth-metabolome-initiative/smiles-rs);
+SMARTS parsing and matching use [smarts-rs](https://github.com/earth-metabolome-initiative/smarts-rs).
+
+## Installation
+
+```sh
+cargo install --path .
+```
+
+## Library usage
+
+Fingerprint with the default version (`full_1103`, 39 keys), all overlap allowed:
+
+```rust
+let fp = biosynfoni_rs::fingerprint("CC(=O)CC=O")?;
+assert_eq!(fp.len(), 39);
+# Ok::<(), biosynfoni_rs::Error>(())
+```
+
+Choose a version and block overlapping matches; inspect matches and coverage:
+
+```rust
+use biosynfoni_rs::{Molecule, OverlapAllowance, SubstructureSet, Version};
+
+let set = SubstructureSet::for_version(Version::Regular1008)?;
+let molecule: Molecule = "CC(=O)CC=O".parse()?;
+let result = set.biosynfoni(&molecule, OverlapAllowance::NONE);
+
+assert_eq!(result.fingerprint().len(), set.len());
+assert_eq!(result.coverage(), 1.0);
+for (key, matches) in result.matches().iter().enumerate() {
+    for atoms in matches {
+        println!("key {key}: atoms {atoms:?}");
+    }
+}
+# Ok::<(), biosynfoni_rs::Error>(())
+```
+
+Pathway-coloured atom and bond highlights, keyed by atom index of `Molecule::smiles()`:
+
+```rust
+use biosynfoni_rs::Molecule;
+
+let molecule: Molecule = "CCO".parse()?;
+let mapping = biosynfoni_rs::highlight_mapping(&molecule);
+assert!(!mapping.atoms.is_empty());
+# Ok::<(), biosynfoni_rs::Error>(())
+```
+
+Similarity between count fingerprints:
+
+```rust
+use biosynfoni_rs::similarity::{cosine, count_tanimoto};
+
+let a = biosynfoni_rs::fingerprint("CC(=O)CC=O")?;
+let b = biosynfoni_rs::fingerprint("C1CCCCC1")?;
+assert_eq!(count_tanimoto(&a, &a), Some(1.0));
+assert!(cosine(&a, &b).is_some());
+# Ok::<(), biosynfoni_rs::Error>(())
+```
+
+Custom substructure keys from SMARTS:
+
+```rust
+use biosynfoni_rs::{Molecule, SubstructureSet};
+
+let set = SubstructureSet::from_smarts(["[#6]", "[#8]"])?;
+let molecule: Molecule = "CCO".parse()?;
+assert_eq!(set.fingerprint(&molecule), vec![2, 1]);
+# Ok::<(), biosynfoni_rs::Error>(())
+```
+
+## CLI usage
+
+```sh
+# one molecule: prints the fingerprint
+biosynfoni "CC(=O)CC=O"
+
+# several molecules: saves MMDD_smiless_full_1103.bsf, _input.tsv and the version SMARTS
+biosynfoni "CC(=O)CC=O" "C1CCCCC1"
+
+# block all overlap, write coverages, custom output name and version
+biosynfoni -l -a -c -v regular_1008 -o fps "CC(=O)CC=O" "C1CCCCC1"
+
+# SMILES with '.' must be marked explicitly
+biosynfoni -r smiles "[Na+].[Cl-]"
+```
+
+Run `biosynfoni --help` for all options. Only SMILES input is supported (no SDF or InChI).
+Wildcard atoms (`*`) are rejected.

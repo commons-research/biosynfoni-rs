@@ -1,0 +1,357 @@
+//! Substructure detection and the Biosynfoni count fingerprint.
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use smarts_rs::{CompiledQuery, QueryMol};
+
+use crate::Error;
+use crate::molecule::Molecule;
+use crate::substructures::Rgb;
+use crate::version::Version;
+
+/// Matches kept per substructure, mirroring the `maxMatches` default of
+/// RDKit's `GetSubstructMatches` used by the reference implementation.
+pub const MAX_MATCHES_PER_SUBSTRUCTURE: usize = 1000;
+
+/// Which overlap between matches is allowed.
+///
+/// Blocking keeps a match only if none of its atoms already belongs to an
+/// accepted match, so the result depends on detection order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OverlapAllowance {
+    /// Matches of different substructures may share atoms.
+    pub intersub: bool,
+    /// Matches of the same substructure may share atoms.
+    pub intrasub: bool,
+}
+
+impl OverlapAllowance {
+    /// All overlap allowed: the fingerprint counts every match.
+    pub const ALL: Self = Self {
+        intersub: true,
+        intrasub: true,
+    };
+    /// No overlap: every atom is assigned to at most one match.
+    pub const NONE: Self = Self {
+        intersub: false,
+        intrasub: false,
+    };
+}
+
+impl Default for OverlapAllowance {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// Compiled substructure queries, in detection order.
+///
+/// Compile once and reuse across molecules.
+#[derive(Debug, Clone)]
+pub struct SubstructureSet {
+    queries: Vec<CompiledQuery>,
+}
+
+static DEFAULT_SET: LazyLock<SubstructureSet> = LazyLock::new(|| {
+    SubstructureSet::for_version(Version::default())
+        .expect("default version SMARTS compile with smarts-rs")
+});
+
+impl SubstructureSet {
+    /// Compiles the substructure keys of `version`.
+    ///
+    /// # Errors
+    /// [`Error::InvalidSmarts`] or [`Error::UnsupportedSmarts`] when smarts-rs
+    /// rejects a key.
+    pub fn for_version(version: Version) -> Result<Self, Error> {
+        Self::from_smarts(
+            version
+                .substructures()
+                .map(|substructure| substructure.smarts),
+        )
+    }
+
+    /// Compiles the default version ([`Version::Full1103`]) once per process.
+    #[must_use]
+    pub fn default_version() -> &'static Self {
+        &DEFAULT_SET
+    }
+
+    /// Compiles custom SMARTS patterns, in detection order.
+    ///
+    /// # Errors
+    /// [`Error::InvalidSmarts`] when a pattern does not parse,
+    /// [`Error::UnsupportedSmarts`] when smarts-rs cannot match it.
+    pub fn from_smarts<'a>(smarts: impl IntoIterator<Item = &'a str>) -> Result<Self, Error> {
+        let queries = smarts
+            .into_iter()
+            .map(|smarts| {
+                let query = smarts
+                    .parse::<QueryMol>()
+                    .map_err(|source| Error::InvalidSmarts {
+                        smarts: smarts.to_owned(),
+                        source,
+                    })?;
+                CompiledQuery::new(query).map_err(|source| Error::UnsupportedSmarts {
+                    smarts: smarts.to_owned(),
+                    source,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { queries })
+    }
+
+    /// Number of substructure keys, i.e. the fingerprint length.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.queries.len()
+    }
+
+    /// Whether the set has no substructure keys.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.queries.is_empty()
+    }
+
+    /// Count fingerprint with all overlap allowed.
+    ///
+    /// Equal to `self.biosynfoni(target, OverlapAllowance::ALL).fingerprint()`
+    /// without materialising the matches.
+    #[must_use]
+    pub fn fingerprint(&self, molecule: &Molecule) -> Vec<usize> {
+        self.queries
+            .iter()
+            .map(|query| {
+                query
+                    .match_count(molecule.prepared())
+                    .min(MAX_MATCHES_PER_SUBSTRUCTURE)
+            })
+            .collect()
+    }
+
+    /// Detects every substructure in `molecule` and filters the matches by `overlap`.
+    #[must_use]
+    pub fn biosynfoni(&self, molecule: &Molecule, overlap: OverlapAllowance) -> Biosynfoni {
+        let mut matches: Vec<Vec<Box<[usize]>>> = self
+            .queries
+            .iter()
+            .map(|query| {
+                let mut sub_matches = query.substructure_matches(molecule.prepared()).into_vec();
+                // Match order decides which matches survive overlap blocking
+                // and truncation. smarts-rs keeps the lexicographically
+                // smallest mapping per atom set; sorting by it approximates
+                // RDKit's VF2 discovery order, which follows bond order and
+                // can break ties differently.
+                sub_matches.sort_unstable();
+                sub_matches.truncate(MAX_MATCHES_PER_SUBSTRUCTURE);
+                sub_matches
+            })
+            .collect();
+        filter_overlap(&mut matches, molecule.atom_count(), overlap);
+        Biosynfoni {
+            matches,
+            atom_count: molecule.atom_count(),
+        }
+    }
+}
+
+/// Count fingerprint of a SMILES string with the default version and all
+/// overlap allowed: the setting used for biosynthetic class prediction.
+///
+/// # Errors
+/// [`Error::InvalidSmiles`] when smiles-rs rejects `smiles`.
+pub fn fingerprint(smiles: &str) -> Result<Vec<usize>, Error> {
+    let molecule = smiles.parse::<Molecule>()?;
+    Ok(SubstructureSet::default_version().fingerprint(&molecule))
+}
+
+/// Substructure matches of one molecule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Biosynfoni {
+    matches: Vec<Vec<Box<[usize]>>>,
+    atom_count: usize,
+}
+
+impl Biosynfoni {
+    /// Per substructure key, the accepted matches as target atom ids in query atom order.
+    #[must_use]
+    pub fn matches(&self) -> &[Vec<Box<[usize]>>] {
+        &self.matches
+    }
+
+    /// Count fingerprint: number of accepted matches per substructure key.
+    #[must_use]
+    pub fn fingerprint(&self) -> Vec<usize> {
+        self.matches.iter().map(Vec::len).collect()
+    }
+
+    /// Fraction of the molecule's atoms covered by at least one match.
+    #[must_use]
+    pub fn coverage(&self) -> f64 {
+        self.covered_atoms(self.matches.iter().flatten())
+    }
+
+    /// Per substructure key, the fraction of atoms it covers.
+    #[must_use]
+    pub fn coverage_per_substructure(&self) -> Vec<f64> {
+        self.matches
+            .iter()
+            .map(|sub_matches| self.covered_atoms(sub_matches.iter()))
+            .collect()
+    }
+
+    fn covered_atoms<'a>(&self, matches: impl Iterator<Item = &'a Box<[usize]>>) -> f64 {
+        let mut covered = vec![false; self.atom_count];
+        for &atom in matches.flat_map(|m| m.iter()) {
+            covered[atom] = true;
+        }
+        let count = covered.iter().filter(|&&c| c).count();
+        count as f64 / self.atom_count as f64
+    }
+
+    /// Atoms and bonds of the accepted matches, coloured per substructure key.
+    ///
+    /// A bond is highlighted when both its atoms lie in the same match. When
+    /// matches overlap, the later substructure key's colour wins.
+    ///
+    /// # Panics
+    /// When `colours` does not hold one colour per substructure key.
+    #[must_use]
+    pub fn highlight_mapping(&self, molecule: &Molecule, colours: &[Rgb]) -> HighlightMapping {
+        assert_eq!(
+            colours.len(),
+            self.matches.len(),
+            "one colour per substructure key"
+        );
+        let smiles = molecule.smiles();
+        let mut mapping = HighlightMapping::default();
+        for (sub_matches, &colour) in self.matches.iter().zip(colours) {
+            for sub_match in sub_matches {
+                for &atom in sub_match {
+                    mapping.atoms.insert(atom, colour);
+                    for edge in smiles.edges_for_node(atom) {
+                        let [a, b] = edge.endpoints();
+                        let other = if a == atom { b } else { a };
+                        if atom < other && sub_match.contains(&other) {
+                            mapping.bonds.insert((atom, other), colour);
+                        }
+                    }
+                }
+            }
+        }
+        mapping
+    }
+}
+
+/// Highlight colours of atoms and bonds, keyed by atom id and by `(lower, higher)` atom id pair.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HighlightMapping {
+    /// Highlighted atoms.
+    pub atoms: BTreeMap<usize, Rgb>,
+    /// Highlighted bonds.
+    pub bonds: BTreeMap<(usize, usize), Rgb>,
+}
+
+/// Highlight mapping of the default version with no overlap allowed, each key
+/// coloured by [`Substructure::colour`](crate::Substructure::colour).
+#[must_use]
+pub fn highlight_mapping(molecule: &Molecule) -> HighlightMapping {
+    let colours: Vec<Rgb> = Version::default()
+        .substructures()
+        .map(|substructure| substructure.colour())
+        .collect();
+    SubstructureSet::default_version()
+        .biosynfoni(molecule, OverlapAllowance::NONE)
+        .highlight_mapping(molecule, &colours)
+}
+
+/// Greedy overlap filtering in detection order. Within one key, earlier
+/// matches win; across keys, earlier keys win. Intra-key filtering runs before
+/// inter-key filtering.
+fn filter_overlap(matches: &mut [Vec<Box<[usize]>>], atom_count: usize, overlap: OverlapAllowance) {
+    if overlap == OverlapAllowance::ALL {
+        return;
+    }
+    let mut claimed_by_previous = vec![false; atom_count];
+    let mut claimed_by_current = vec![false; atom_count];
+    for sub_matches in matches {
+        if !overlap.intrasub {
+            claimed_by_current.fill(false);
+            sub_matches.retain(|sub_match| claim(&mut claimed_by_current, sub_match));
+        }
+        if !overlap.intersub {
+            sub_matches.retain(|sub_match| !sub_match.iter().any(|&a| claimed_by_previous[a]));
+            for &atom in sub_matches.iter().flat_map(|m| m.iter()) {
+                claimed_by_previous[atom] = true;
+            }
+        }
+    }
+}
+
+/// Claims the atoms of `sub_match` unless one is already claimed.
+fn claim(claimed: &mut [bool], sub_match: &[usize]) -> bool {
+    if sub_match.iter().any(|&atom| claimed[atom]) {
+        return false;
+    }
+    for &atom in sub_match {
+        claimed[atom] = true;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn matches(sets: &[&[&[usize]]]) -> Vec<Vec<Box<[usize]>>> {
+        sets.iter()
+            .map(|sub| sub.iter().map(|m| m.to_vec().into_boxed_slice()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn intrasub_blocking_is_greedy_within_one_key() {
+        // CCCC ethyl matches: 0-1, 1-2, 2-3 -> greedy keeps 0-1 and 2-3.
+        let mut m = matches(&[&[&[0, 1], &[1, 2], &[2, 3]], &[&[1, 2]]]);
+        let overlap = OverlapAllowance {
+            intersub: true,
+            intrasub: false,
+        };
+        filter_overlap(&mut m, 4, overlap);
+        assert_eq!(m, matches(&[&[&[0, 1], &[2, 3]], &[&[1, 2]]]));
+    }
+
+    #[test]
+    fn intersub_blocking_runs_after_intrasub_filtering() {
+        // Key 0 claims 0-1-2. Key 1: intrasub keeps [2,3] and drops [3,4];
+        // intersub then drops [2,3], and [3,4] stays dropped.
+        let mut m = matches(&[&[&[0, 1, 2]], &[&[2, 3], &[3, 4]], &[&[4, 5]]]);
+        filter_overlap(&mut m, 6, OverlapAllowance::NONE);
+        assert_eq!(m, matches(&[&[&[0, 1, 2]], &[], &[&[4, 5]]]));
+    }
+
+    #[test]
+    fn highlights_matched_atoms_and_bonds_within_a_match() {
+        // Acetyl [#6]~[#6]~[#8] claims every atom of ethanol before ethyl and hydroxyl.
+        let mapping = highlight_mapping(&"CCO".parse().unwrap());
+        let acetate = crate::Pathway::Acetate.colour();
+        assert_eq!(
+            mapping.atoms,
+            BTreeMap::from([(0, acetate), (1, acetate), (2, acetate)])
+        );
+        assert_eq!(
+            mapping.bonds,
+            BTreeMap::from([((0, 1), acetate), ((1, 2), acetate)])
+        );
+    }
+
+    #[test]
+    fn every_catalogued_version_compiles() {
+        for version in Version::ALL {
+            let set = SubstructureSet::for_version(version)
+                .unwrap_or_else(|error| panic!("{version}: {error}"));
+            assert_eq!(set.len(), version.substructure_ids().len());
+        }
+    }
+}
