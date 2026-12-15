@@ -38,8 +38,8 @@ mod version;
 
 pub use error::Error;
 pub use fingerprint::{
-    Biosynfoni, HighlightMapping, MAX_MATCHES_PER_SUBSTRUCTURE, Matches, OverlapAllowance,
-    SubstructureKey, SubstructureSet, fingerprint, highlight_mapping,
+    Biosynfoni, HighlightMapping, MAX_MATCHES_PER_SUBSTRUCTURE, Matches, MatchesIter,
+    OverlapAllowance, SubstructureKey, SubstructureSet, fingerprint, highlight_mapping,
 };
 pub use molecule::Molecule;
 pub use smiles_rs::Smiles;
