@@ -33,9 +33,44 @@ fn keyed_iteration_and_lookup_return_the_keys_matches() {
     assert_eq!(counts, [("carbon", 2), ("oxygen", 1)]);
 
     let oxygen = result.matches_for("oxygen").unwrap();
-    assert_eq!(oxygen, [Box::<[usize]>::from([2])]);
+    assert_eq!(oxygen.len(), 1);
+    assert!(!oxygen.is_empty());
+    assert_eq!(oxygen.get(0), Some(&[2][..]));
+    assert_eq!(oxygen.get(1), None);
     assert_eq!(result.matches_for("carbon").unwrap().len(), 2);
     assert!(result.matches_for("nitrogen").is_none());
+}
+
+#[test]
+fn matches_iterate_atom_ids_in_query_atom_order() {
+    let set = SubstructureSet::from_keys([("carbonyl", "[#6]=[#8]")]).unwrap();
+    let acetaldehyde: Molecule = "CC=O".parse().unwrap();
+    let result = set.biosynfoni(&acetaldehyde, OverlapAllowance::ALL);
+    let matches = result.matches_for("carbonyl").unwrap();
+
+    let iter = matches.iter();
+    assert_eq!(iter.len(), 1);
+    assert_eq!(iter.collect::<Vec<_>>(), [&[1, 2][..]]);
+
+    let mut looped = Vec::new();
+    for atoms in matches {
+        looped.push(atoms.to_vec());
+    }
+    assert_eq!(looped, [[1, 2]]);
+}
+
+#[test]
+fn zero_atom_pattern_gives_an_empty_view() {
+    let set = SubstructureSet::from_keys([("nothing", "")]).unwrap();
+    let ethanol: Molecule = "CCO".parse().unwrap();
+    let result = set.biosynfoni(&ethanol, OverlapAllowance::NONE);
+    let matches = result.matches_for("nothing").unwrap();
+    assert_eq!(matches.len(), 0);
+    assert!(matches.is_empty());
+    assert_eq!(matches.get(0), None);
+    assert_eq!(matches.iter().count(), 0);
+    assert_eq!(result.fingerprint(), [0]);
+    assert_eq!(result.coverage(), 0.0);
 }
 
 #[test]

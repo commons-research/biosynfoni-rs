@@ -229,6 +229,11 @@ impl SubstructureSet {
             .collect()
     }
 
+    /// Number of atoms of the key's compiled query: the stride of its flat matches.
+    fn stride(&self, key_index: usize) -> usize {
+        self.queries[key_index].query().atoms().len()
+    }
+
     /// Detects every substructure in `molecule` and filters the matches by `overlap`.
     #[must_use]
     pub fn biosynfoni<'a>(
@@ -236,7 +241,7 @@ impl SubstructureSet {
         molecule: &'a Molecule,
         overlap: OverlapAllowance,
     ) -> Biosynfoni<'a> {
-        let mut matches: Vec<Vec<Box<[usize]>>> = self
+        let mut matches: Vec<Vec<usize>> = self
             .queries
             .iter()
             .map(|query| {
@@ -248,10 +253,15 @@ impl SubstructureSet {
                 // can break ties differently.
                 sub_matches.sort_unstable();
                 sub_matches.truncate(MAX_MATCHES_PER_SUBSTRUCTURE);
-                sub_matches
+                sub_matches.concat()
             })
             .collect();
-        filter_overlap(&mut matches, molecule.atom_count(), overlap);
+        filter_overlap(
+            &mut matches,
+            (0..self.len()).map(|index| self.stride(index)),
+            molecule.atom_count(),
+            overlap,
+        );
         Biosynfoni {
             set: self,
             molecule,
@@ -276,7 +286,58 @@ pub fn fingerprint(smiles: &str) -> Result<Vec<usize>, Error> {
 pub struct Biosynfoni<'a> {
     set: &'a SubstructureSet,
     molecule: &'a Molecule,
-    matches: Vec<Vec<Box<[usize]>>>,
+    /// Per key, the accepted matches back to back, each as long as the key's query.
+    matches: Vec<Vec<usize>>,
+}
+
+/// Borrowed view of the accepted matches of one substructure key.
+///
+/// Each match is a slice of target atom ids in query atom order. A key whose
+/// pattern has no atoms has no matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Matches<'a> {
+    atoms: &'a [usize],
+    stride: usize,
+}
+
+impl<'a> Matches<'a> {
+    fn new(atoms: &'a [usize], stride: usize) -> Self {
+        Self { atoms, stride }
+    }
+
+    /// Number of accepted matches.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.atoms.len().checked_div(self.stride).unwrap_or(0)
+    }
+
+    /// Whether there are no accepted matches.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.atoms.is_empty()
+    }
+
+    /// The atom ids of the `index`-th match; `None` past the end.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&'a [usize]> {
+        let start = index.checked_mul(self.stride)?;
+        self.atoms.get(start..start.checked_add(self.stride)?)
+    }
+
+    /// Every match, in order.
+    pub fn iter(&self) -> std::slice::ChunksExact<'a, usize> {
+        // A zero stride only occurs with an empty buffer, which yields nothing.
+        self.atoms.chunks_exact(self.stride.max(1))
+    }
+}
+
+impl<'a> IntoIterator for Matches<'a> {
+    type Item = &'a [usize];
+    type IntoIter = std::slice::ChunksExact<'a, usize>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
 }
 
 /// Results are equal when their sets have equal keys and every match agrees.
@@ -291,23 +352,19 @@ impl PartialEq for Biosynfoni<'_> {
 impl Eq for Biosynfoni<'_> {}
 
 impl<'a> Biosynfoni<'a> {
-    /// Per substructure key, the accepted matches as target atom ids in query atom order.
-    #[must_use]
-    pub fn matches(&self) -> &[Vec<Box<[usize]>>] {
-        &self.matches
-    }
-
     /// Each substructure key with its accepted matches, in detection order.
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&'a SubstructureKey, &[Box<[usize]>])> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&'a SubstructureKey, Matches<'_>)> {
         self.set
             .keys
             .iter()
-            .zip(self.matches.iter().map(Vec::as_slice))
+            .zip(&self.matches)
+            .enumerate()
+            .map(|(index, (key, atoms))| (key, Matches::new(atoms, self.set.stride(index))))
     }
 
     /// The accepted matches of the key with this `id`; `None` for an unknown id.
     #[must_use]
-    pub fn matches_for(&self, id: &str) -> Option<&[Box<[usize]>]> {
+    pub fn matches_for(&self, id: &str) -> Option<Matches<'_>> {
         self.iter()
             .find_map(|(key, matches)| (key.id() == id).then_some(matches))
     }
@@ -315,29 +372,36 @@ impl<'a> Biosynfoni<'a> {
     /// Count fingerprint: number of accepted matches per substructure key.
     #[must_use]
     pub fn fingerprint(&self) -> Vec<usize> {
-        self.matches.iter().map(Vec::len).collect()
+        self.iter().map(|(_, matches)| matches.len()).collect()
     }
 
     /// Fraction of the molecule's atoms covered by at least one match.
     #[must_use]
     pub fn coverage(&self) -> f64 {
-        self.covered_atoms(self.matches.iter().flatten())
+        let mut covered = vec![false; self.molecule.atom_count()];
+        for &atom in self.matches.iter().flatten() {
+            covered[atom] = true;
+        }
+        self.covered_fraction(&covered)
     }
 
     /// Per substructure key, the fraction of atoms it covers.
     #[must_use]
     pub fn coverage_per_substructure(&self) -> Vec<f64> {
+        let mut covered = vec![false; self.molecule.atom_count()];
         self.matches
             .iter()
-            .map(|sub_matches| self.covered_atoms(sub_matches.iter()))
+            .map(|atoms| {
+                covered.fill(false);
+                for &atom in atoms {
+                    covered[atom] = true;
+                }
+                self.covered_fraction(&covered)
+            })
             .collect()
     }
 
-    fn covered_atoms<'m>(&self, matches: impl Iterator<Item = &'m Box<[usize]>>) -> f64 {
-        let mut covered = vec![false; self.molecule.atom_count()];
-        for &atom in matches.flat_map(|m| m.iter()) {
-            covered[atom] = true;
-        }
+    fn covered_fraction(&self, covered: &[bool]) -> f64 {
         let count = covered.iter().filter(|&&c| c).count();
         count as f64 / self.molecule.atom_count() as f64
     }
@@ -388,27 +452,50 @@ pub fn highlight_mapping(molecule: &Molecule) -> HighlightMapping {
         .highlight_mapping()
 }
 
-/// Greedy overlap filtering in detection order. Within one key, earlier
+/// Greedy overlap filtering in detection order over flat per-key buffers,
+/// where `strides` gives each key's match length. Within one key, earlier
 /// matches win; across keys, earlier keys win. Intra-key filtering runs before
 /// inter-key filtering.
-fn filter_overlap(matches: &mut [Vec<Box<[usize]>>], atom_count: usize, overlap: OverlapAllowance) {
+fn filter_overlap(
+    matches: &mut [Vec<usize>],
+    strides: impl IntoIterator<Item = usize>,
+    atom_count: usize,
+    overlap: OverlapAllowance,
+) {
     if overlap == OverlapAllowance::ALL {
         return;
     }
     let mut claimed_by_previous = vec![false; atom_count];
     let mut claimed_by_current = vec![false; atom_count];
-    for sub_matches in matches {
+    for (atoms, stride) in matches.iter_mut().zip(strides) {
+        if stride == 0 {
+            continue;
+        }
         if !overlap.intrasub {
             claimed_by_current.fill(false);
-            sub_matches.retain(|sub_match| claim(&mut claimed_by_current, sub_match));
+            retain_matches(atoms, stride, |m| claim(&mut claimed_by_current, m));
         }
         if !overlap.intersub {
-            sub_matches.retain(|sub_match| !sub_match.iter().any(|&a| claimed_by_previous[a]));
-            for &atom in sub_matches.iter().flat_map(|m| m.iter()) {
+            retain_matches(atoms, stride, |m| {
+                !m.iter().any(|&a| claimed_by_previous[a])
+            });
+            for &atom in atoms.iter() {
                 claimed_by_previous[atom] = true;
             }
         }
     }
+}
+
+/// Keeps the `stride`-sized matches for which `keep` holds, in order, compacting in place.
+fn retain_matches(atoms: &mut Vec<usize>, stride: usize, mut keep: impl FnMut(&[usize]) -> bool) {
+    let mut write = 0;
+    for read in (0..atoms.len()).step_by(stride) {
+        if keep(&atoms[read..read + stride]) {
+            atoms.copy_within(read..read + stride, write);
+            write += stride;
+        }
+    }
+    atoms.truncate(write);
 }
 
 /// Claims the atoms of `sub_match` unless one is already claimed.
@@ -426,31 +513,36 @@ fn claim(claimed: &mut [bool], sub_match: &[usize]) -> bool {
 mod tests {
     use super::*;
 
-    fn matches(sets: &[&[&[usize]]]) -> Vec<Vec<Box<[usize]>>> {
-        sets.iter()
-            .map(|sub| sub.iter().map(|m| m.to_vec().into_boxed_slice()).collect())
-            .collect()
-    }
-
     #[test]
     fn intrasub_blocking_is_greedy_within_one_key() {
-        // CCCC ethyl matches: 0-1, 1-2, 2-3 -> greedy keeps 0-1 and 2-3.
-        let mut m = matches(&[&[&[0, 1], &[1, 2], &[2, 3]], &[&[1, 2]]]);
+        // Key 0 (stride 2): 0-1, 1-2, 2-3 -> greedy keeps 0-1 and 2-3.
+        let mut m = vec![vec![0, 1, 1, 2, 2, 3], vec![1, 2]];
         let overlap = OverlapAllowance {
             intersub: true,
             intrasub: false,
         };
-        filter_overlap(&mut m, 4, overlap);
-        assert_eq!(m, matches(&[&[&[0, 1], &[2, 3]], &[&[1, 2]]]));
+        filter_overlap(&mut m, [2, 2], 4, overlap);
+        assert_eq!(m, [vec![0, 1, 2, 3], vec![1, 2]]);
     }
 
     #[test]
     fn intersub_blocking_runs_after_intrasub_filtering() {
         // Key 0 claims 0-1-2. Key 1: intrasub keeps [2,3] and drops [3,4];
         // intersub then drops [2,3], and [3,4] stays dropped.
-        let mut m = matches(&[&[&[0, 1, 2]], &[&[2, 3], &[3, 4]], &[&[4, 5]]]);
-        filter_overlap(&mut m, 6, OverlapAllowance::NONE);
-        assert_eq!(m, matches(&[&[&[0, 1, 2]], &[], &[&[4, 5]]]));
+        let mut m = vec![vec![0, 1, 2], vec![2, 3, 3, 4], vec![4, 5]];
+        filter_overlap(&mut m, [3, 2, 2], 6, OverlapAllowance::NONE);
+        assert_eq!(m, [vec![0, 1, 2], vec![], vec![4, 5]]);
+    }
+
+    #[test]
+    fn intersub_blocking_alone_keeps_overlap_within_a_key() {
+        let mut m = vec![vec![0, 1], vec![1, 2, 2, 3, 3, 4]];
+        let overlap = OverlapAllowance {
+            intersub: false,
+            intrasub: true,
+        };
+        filter_overlap(&mut m, [2, 2], 5, overlap);
+        assert_eq!(m, [vec![0, 1], vec![2, 3, 3, 4]]);
     }
 
     #[test]
