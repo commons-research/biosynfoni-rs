@@ -236,11 +236,11 @@ impl SubstructureSet {
 
     /// Detects every substructure in `molecule` and filters the matches by `overlap`.
     #[must_use]
-    pub fn biosynfoni<'a>(
-        &'a self,
-        molecule: &'a Molecule,
+    pub fn biosynfoni<'input>(
+        &'input self,
+        molecule: &'input Molecule,
         overlap: OverlapAllowance,
-    ) -> Biosynfoni<'a> {
+    ) -> Biosynfoni<'input> {
         let mut matches: Vec<Vec<usize>> = self
             .queries
             .iter()
@@ -283,18 +283,17 @@ pub fn fingerprint(smiles: &str) -> Result<Vec<usize>, Error> {
 /// Substructure matches of one molecule, borrowing the [`SubstructureSet`] and
 /// the [`Molecule`] that produced them. Positional outputs follow the set's key order.
 #[derive(Debug, Clone)]
-pub struct Biosynfoni<'a> {
-    set: &'a SubstructureSet,
-    molecule: &'a Molecule,
+pub struct Biosynfoni<'input> {
+    set: &'input SubstructureSet,
+    molecule: &'input Molecule,
     /// Per key, the accepted matches back to back, each as long as the key's query.
     matches: Vec<Vec<usize>>,
 }
 
 /// Borrowed view of the accepted matches of one substructure key.
 ///
-/// Each match is a slice of target atom ids in query atom order. A key whose
-/// pattern has no atoms has no matches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Each match is a slice of target atom ids in query atom order.
+#[derive(Debug, Clone, Copy)]
 pub struct Matches<'a> {
     atoms: &'a [usize],
     stride: usize,
@@ -320,20 +319,49 @@ impl<'a> Matches<'a> {
     /// The atom ids of the `index`-th match; `None` past the end.
     #[must_use]
     pub fn get(&self, index: usize) -> Option<&'a [usize]> {
+        if self.stride == 0 {
+            return None;
+        }
         let start = index.checked_mul(self.stride)?;
         self.atoms.get(start..start.checked_add(self.stride)?)
     }
 
     /// Every match, in order.
-    pub fn iter(&self) -> std::slice::ChunksExact<'a, usize> {
+    pub fn iter(&self) -> MatchesIter<'a> {
         // A zero stride only occurs with an empty buffer, which yields nothing.
-        self.atoms.chunks_exact(self.stride.max(1))
+        MatchesIter(self.atoms.chunks_exact(self.stride.max(1)))
     }
 }
 
+/// Iterator over the matches of a [`Matches`] view.
+#[derive(Debug, Clone)]
+pub struct MatchesIter<'a>(std::slice::ChunksExact<'a, usize>);
+
+impl<'a> Iterator for MatchesIter<'a> {
+    type Item = &'a [usize];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for MatchesIter<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back()
+    }
+}
+
+impl ExactSizeIterator for MatchesIter<'_> {}
+
+impl std::iter::FusedIterator for MatchesIter<'_> {}
+
 impl<'a> IntoIterator for Matches<'a> {
     type Item = &'a [usize];
-    type IntoIter = std::slice::ChunksExact<'a, usize>;
+    type IntoIter = MatchesIter<'a>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
@@ -351,9 +379,9 @@ impl PartialEq for Biosynfoni<'_> {
 
 impl Eq for Biosynfoni<'_> {}
 
-impl<'a> Biosynfoni<'a> {
+impl<'input> Biosynfoni<'input> {
     /// Each substructure key with its accepted matches, in detection order.
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&'a SubstructureKey, Matches<'_>)> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&'input SubstructureKey, Matches<'_>)> {
         self.set
             .keys
             .iter()
@@ -379,9 +407,7 @@ impl<'a> Biosynfoni<'a> {
     #[must_use]
     pub fn coverage(&self) -> f64 {
         let mut covered = vec![false; self.molecule.atom_count()];
-        for &atom in self.matches.iter().flatten() {
-            covered[atom] = true;
-        }
+        mark_covered(&mut covered, self.matches.iter().flatten());
         self.covered_fraction(&covered)
     }
 
@@ -393,9 +419,7 @@ impl<'a> Biosynfoni<'a> {
             .iter()
             .map(|atoms| {
                 covered.fill(false);
-                for &atom in atoms {
-                    covered[atom] = true;
-                }
+                mark_covered(&mut covered, atoms);
                 self.covered_fraction(&covered)
             })
             .collect()
@@ -468,9 +492,7 @@ fn filter_overlap(
     let mut claimed_by_previous = vec![false; atom_count];
     let mut claimed_by_current = vec![false; atom_count];
     for (atoms, stride) in matches.iter_mut().zip(strides) {
-        if stride == 0 {
-            continue;
-        }
+        debug_assert!(stride > 0, "compiled queries have at least one atom");
         if !overlap.intrasub {
             claimed_by_current.fill(false);
             retain_matches(atoms, stride, |m| claim(&mut claimed_by_current, m));
@@ -498,6 +520,13 @@ fn retain_matches(atoms: &mut Vec<usize>, stride: usize, mut keep: impl FnMut(&[
     atoms.truncate(write);
 }
 
+/// Sets `covered` for every atom id yielded by `atoms`.
+fn mark_covered<'x>(covered: &mut [bool], atoms: impl IntoIterator<Item = &'x usize>) {
+    for &atom in atoms {
+        covered[atom] = true;
+    }
+}
+
 /// Claims the atoms of `sub_match` unless one is already claimed.
 fn claim(claimed: &mut [bool], sub_match: &[usize]) -> bool {
     if sub_match.iter().any(|&atom| claimed[atom]) {
@@ -512,6 +541,15 @@ fn claim(claimed: &mut [bool], sub_match: &[usize]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_stride_view_is_empty() {
+        let view = Matches::new(&[], 0);
+        assert_eq!(view.len(), 0);
+        assert!(view.is_empty());
+        assert_eq!(view.get(0), None);
+        assert_eq!(view.iter().count(), 0);
+    }
 
     #[test]
     fn intrasub_blocking_is_greedy_within_one_key() {

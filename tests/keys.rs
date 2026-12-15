@@ -60,7 +60,7 @@ fn matches_iterate_atom_ids_in_query_atom_order() {
 }
 
 #[test]
-fn zero_atom_pattern_is_rejected_by_smarts_rs() {
+fn zero_atom_smarts_is_rejected() {
     // smarts-rs refuses patterns without atoms, so no key can have an empty
     // query; a zero-atom view is unreachable through the public interface.
     let error = SubstructureSet::from_keys([("nothing", "")]).unwrap_err();
