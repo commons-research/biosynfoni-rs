@@ -1,3 +1,5 @@
+Checks: `just ci` (fmt, clippy, tests, semver-checks), the same gates as CI.
+
 ## Agent skills
 
 ### Issue tracker

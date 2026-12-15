@@ -1,6 +1,11 @@
 # Coding Standards
 
-Judgement calls for review. Formatting, lints and semver breaks are enforced by CI (`.github/workflows/ci.yml`).
+Judgement calls for review. Formatting, lints and semver breaks are enforced by `just ci` (run by `.github/workflows/ci.yml`).
+
+## Interface
+
+- **Owned public types.** Public signatures return types this crate defines. A std concrete type (`ChunksExact`, `slice::Iter`) or a smiles-rs/smarts-rs type in a public signature ties storage or dependencies to semver; wrap it in a crate newtype.
+- **Unreachable states.** A state the public interface cannot produce is handled at one seam with a unit test, or asserted with `debug_assert!`. Guards repeated across call sites are flagged.
 
 ## Tests
 
