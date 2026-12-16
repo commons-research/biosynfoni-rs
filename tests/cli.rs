@@ -368,3 +368,28 @@ fn csv_coverage_flag_rejects_input_coverage_header() {
     assert!(!out.status.success());
     assert_eq!(files(&dir), ["in.csv"]);
 }
+
+#[test]
+fn csv_single_thread_output_matches_default_threads() {
+    let dir = scratch_dir("csv-threads");
+    fs::write(
+        dir.join("in.csv"),
+        "smiles\nCC(=O)CC=O\nC1CCCCC1\nnot smiles\n",
+    )
+    .unwrap();
+    for (name, extra) in [("one.csv", &["-j", "1"][..]), ("default.csv", &[][..])] {
+        let mut args = vec!["-o", name];
+        args.extend_from_slice(extra);
+        args.push("in.csv");
+        let out = biosynfoni(&dir, &args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert_eq!(
+        fs::read(dir.join("one.csv")).unwrap(),
+        fs::read(dir.join("default.csv")).unwrap()
+    );
+}

@@ -7,6 +7,7 @@ use std::io::Write;
 use anyhow::{Context, bail};
 use biosynfoni_rs::SubstructureSet;
 use csv::{ReaderBuilder, StringRecord, WriterBuilder};
+use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
 use super::{Settings, log_invalid_smiles};
 
@@ -88,9 +89,18 @@ pub fn run(table: &Table<'_>, settings: &Settings) -> anyhow::Result<()> {
     }
     writer.write_record(&header_row)?;
 
-    if settings.verbose {
+    let progress = if settings.verbose {
         eprintln!("fingerprinting {}...", table.input);
-    }
+        let total = count_rows(table)?;
+        let bar = ProgressBar::with_draw_target(Some(total), ProgressDrawTarget::stderr());
+        bar.set_style(
+            ProgressStyle::with_template("{bar:40} {pos}/{len} rows {per_sec} ETA {eta}")
+                .expect("the progress template is valid"),
+        );
+        bar
+    } else {
+        ProgressBar::hidden()
+    };
     let mut records = reader.into_records();
     let mut chunk: Vec<StringRecord> = Vec::with_capacity(CHUNK_ROWS);
     let mut done = 0;
@@ -104,7 +114,9 @@ pub fn run(table: &Table<'_>, settings: &Settings) -> anyhow::Result<()> {
         }
         write_chunk(&mut writer, &set, &chunk, smiles_index, done, settings)?;
         done += chunk.len();
+        progress.set_position(done as u64);
     }
+    progress.finish_and_clear();
     writer
         .flush()
         .with_context(|| format!("writing {destination}"))?;
@@ -160,4 +172,22 @@ fn write_chunk<W: Write>(
         writer.write_record(&row)?;
     }
     Ok(())
+}
+
+/// Counts the data rows of `table.input` with the csv reader, so quoted
+/// newlines count once.
+fn count_rows(table: &Table<'_>) -> anyhow::Result<u64> {
+    let mut reader = ReaderBuilder::new()
+        .delimiter(table.delimiter)
+        .from_path(table.input)
+        .with_context(|| format!("opening {}", table.input))?;
+    let mut record = csv::ByteRecord::new();
+    let mut rows = 0;
+    while reader
+        .read_byte_record(&mut record)
+        .with_context(|| format!("reading {}", table.input))?
+    {
+        rows += 1;
+    }
+    Ok(rows)
 }
