@@ -42,6 +42,22 @@ for (key, matches) in result.iter() {
 # Ok::<(), biosynfoni_rs::Error>(())
 ```
 
+Fingerprints of many SMILES at once, in parallel and in input order; a SMILES that does not parse gives an error at its index:
+
+```rust
+use biosynfoni_rs::{OverlapAllowance, SubstructureSet};
+
+let set = SubstructureSet::default_version();
+let smiles = ["CC(=O)CC=O", "not a smiles", "C1CCCCC1"];
+let results = set.fingerprints(&smiles, OverlapAllowance::ALL);
+assert_eq!(results[0].as_ref().unwrap()[17], 3);
+assert!(results[1].is_err());
+assert_eq!(results[2].as_ref().unwrap()[19], 6);
+
+let with_coverage = set.fingerprints_with_coverage(&smiles, OverlapAllowance::NONE);
+assert_eq!(with_coverage[0].as_ref().unwrap().1, 1.0);
+```
+
 Pathway-coloured atom and bond highlights, keyed by atom index of `Molecule::smiles()`:
 
 ```rust
