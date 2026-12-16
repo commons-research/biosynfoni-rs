@@ -241,17 +241,13 @@ impl SubstructureSet {
         smiles: &[S],
         overlap: OverlapAllowance,
     ) -> Vec<Result<Vec<usize>, Error>> {
-        smiles
-            .par_iter()
-            .map(|smiles| {
-                let molecule = smiles.as_ref().parse::<Molecule>()?;
-                Ok(if overlap == OverlapAllowance::ALL {
-                    self.fingerprint(&molecule)
-                } else {
-                    self.biosynfoni(&molecule, overlap).fingerprint()
-                })
-            })
-            .collect()
+        Self::par_parse(smiles, |molecule| {
+            if overlap == OverlapAllowance::ALL {
+                self.fingerprint(molecule)
+            } else {
+                self.biosynfoni(molecule, overlap).fingerprint()
+            }
+        })
     }
 
     /// Like [`fingerprints`](Self::fingerprints), also returning each molecule's Coverage.
@@ -261,13 +257,20 @@ impl SubstructureSet {
         smiles: &[S],
         overlap: OverlapAllowance,
     ) -> Vec<Result<(Vec<usize>, f64), Error>> {
+        Self::par_parse(smiles, |molecule| {
+            let result = self.biosynfoni(molecule, overlap);
+            (result.fingerprint(), result.coverage())
+        })
+    }
+
+    /// Parses every SMILES in parallel and maps each molecule with `f`, in input order.
+    fn par_parse<S: AsRef<str> + Sync, T: Send>(
+        smiles: &[S],
+        f: impl Fn(&Molecule) -> T + Sync,
+    ) -> Vec<Result<T, Error>> {
         smiles
             .par_iter()
-            .map(|smiles| {
-                let molecule = smiles.as_ref().parse::<Molecule>()?;
-                let result = self.biosynfoni(&molecule, overlap);
-                Ok((result.fingerprint(), result.coverage()))
-            })
+            .map(|smiles| Ok(f(&smiles.as_ref().parse::<Molecule>()?)))
             .collect()
     }
 

@@ -8,6 +8,7 @@ mod table;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{Context, bail};
@@ -20,14 +21,16 @@ enum Repr {
     Sdf,
     Smiles,
     Inchi,
-    Csv,
+    /// A delimited table; `.tsv` selects tabs, anything else commas.
+    #[value(name = "csv")]
+    Table,
 }
 
 impl Repr {
     /// Python's input type induction from the first input.
     fn induce(first: &str) -> Self {
-        if first.ends_with(".csv") || first.ends_with(".tsv") {
-            Self::Csv
+        if table_delimiter(first).is_some() {
+            Self::Table
         } else if first.ends_with(".sdf") {
             Self::Sdf
         } else if first.starts_with("InChI=") {
@@ -44,7 +47,7 @@ impl Repr {
             Self::Sdf => "sdf",
             Self::Smiles => "smiles",
             Self::Inchi => "inchi",
-            Self::Csv => "csv",
+            Self::Table => "csv",
         }
     }
 }
@@ -110,12 +113,11 @@ struct Args {
     threads: Option<usize>,
 }
 
-/// Python's `outfile_namer`: `MMDD_<root>` with the root's directory,
-/// extension and a redundant date prefix stripped.
+/// Python's `outfile_namer`: `MMDD_<root>` with the root's directory and a
+/// redundant date prefix stripped. `root` carries no extension.
 fn outfile_namer(root: &str) -> String {
     let date = chrono::Local::now().format("%m%d").to_string();
-    let file = root.rsplit('/').next().unwrap_or(root);
-    let stem = file.split('.').next().unwrap_or(file);
+    let stem = root.rsplit('/').next().unwrap_or(root);
     format!("{date}_{}", stem.replace(&format!("{date}_"), ""))
 }
 
@@ -149,10 +151,20 @@ struct Settings {
     verbose: bool,
 }
 
+/// What the positional inputs are, which sets the save/print defaults.
+#[derive(Clone, Copy)]
+enum Inputs {
+    /// This many SMILES strings.
+    Molecules(usize),
+    /// One table, always saved unless `-p`.
+    Table,
+}
+
 impl Settings {
-    /// Resolves the options for a run over `inputs` molecules, applying
-    /// Python's save/print defaults: one molecule prints, several save.
-    fn resolve(args: &Args, inputs: usize) -> anyhow::Result<Self> {
+    /// Resolves the options for `inputs`, applying Python's save/print
+    /// defaults: one molecule prints, several save. A table saves, and shows
+    /// progress whenever it saves or `-V` is given.
+    fn resolve(args: &Args, inputs: Inputs) -> anyhow::Result<Self> {
         let version: Version = args.version.parse()?;
         let (intersub_block, intrasub_block) = if args.noblocking {
             (false, false)
@@ -171,22 +183,28 @@ impl Settings {
             ""
         };
 
-        let mut nosave = args.nosave;
-        let mut verbose = args.verbose.then_some(true);
-        let save = if args.save {
-            true
-        } else if inputs == 1 {
-            nosave = true;
-            false
-        } else {
-            false
+        let (nosave, verbose) = match inputs {
+            Inputs::Table => (args.nosave, args.verbose || !args.nosave),
+            Inputs::Molecules(count) => {
+                let mut nosave = args.nosave;
+                let mut verbose = args.verbose.then_some(true);
+                let save = if args.save {
+                    true
+                } else if count == 1 {
+                    nosave = true;
+                    false
+                } else {
+                    false
+                };
+                if nosave {
+                    verbose.get_or_insert(false);
+                }
+                if save {
+                    verbose.get_or_insert(true);
+                }
+                (nosave, verbose.unwrap_or(false))
+            }
         };
-        if nosave {
-            verbose.get_or_insert(false);
-        }
-        if save {
-            verbose.get_or_insert(true);
-        }
 
         Ok(Self {
             version,
@@ -194,7 +212,7 @@ impl Settings {
             overlap_tag,
             coverage: args.coverage,
             nosave,
-            verbose: verbose.unwrap_or(false),
+            verbose,
         })
     }
 
@@ -222,13 +240,13 @@ fn run(args: Args) -> anyhow::Result<()> {
     let repr = args.repr.unwrap_or_else(|| Repr::induce(&args.input[0]));
     match repr {
         Repr::Smiles => {}
-        Repr::Csv => return run_table(&args),
+        Repr::Table => return run_table(&args),
         Repr::Sdf | Repr::Inchi => bail!(
             "{} input is not supported, only SMILES and CSV tables (pass `-r smiles` for SMILES containing '.')",
             repr.name()
         ),
     }
-    let settings = Settings::resolve(&args, args.input.len())?;
+    let settings = Settings::resolve(&args, Inputs::Molecules(args.input.len()))?;
     let output = settings.output_name(args.output.as_deref(), &format!("{}s", repr.name()), ".bsf");
     run_positional(&args.input, &output, &settings)
 }
@@ -241,30 +259,37 @@ fn run_table(args: &Args) -> anyhow::Result<()> {
             args.input.len()
         );
     };
-    // A table is always saved: resolve as for several molecules.
-    let settings = Settings::resolve(args, 2)?;
-    let path = std::path::Path::new(input);
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
+    let settings = Settings::resolve(args, Inputs::Table)?;
+    let path = Path::new(input);
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
         .unwrap_or(input);
-    let (stem, suffix) = match file_name.find('.') {
-        Some(dot) => file_name.split_at(dot),
-        None => (file_name, ""),
+    // A path without a table suffix (`-r csv`) is read as commas and saved as `.csv`.
+    let (input_delimiter, suffix) = match table_delimiter(input) {
+        Some(delimiter) => (
+            delimiter,
+            format!(
+                ".{}",
+                path.extension().and_then(|e| e.to_str()).unwrap_or("")
+            ),
+        ),
+        None => (b',', ".csv".to_owned()),
     };
-    let input_delimiter = delimiter_of(suffix).unwrap_or(b',');
-    let (output, output_delimiter) = match (&args.output, settings.nosave) {
+    let explicit_output = args
+        .output
+        .as_deref()
+        .map(|name| {
+            table_delimiter(name)
+                .map(|delimiter| (name, delimiter))
+                .with_context(|| format!("output `{name}` must end in .csv or .tsv"))
+        })
+        .transpose()?;
+    let (output, output_delimiter) = match (explicit_output, settings.nosave) {
         (_, true) => (None, input_delimiter),
-        (Some(name), false) => {
-            let delimiter = std::path::Path::new(name)
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .and_then(|extension| delimiter_of(&format!(".{extension}")))
-                .with_context(|| format!("output `{name}` must end in .csv or .tsv"))?;
-            (Some(name.clone()), delimiter)
-        }
+        (Some((name, delimiter)), false) => (Some(name.to_owned()), delimiter),
         (None, false) => (
-            Some(settings.output_name(None, stem, suffix)),
+            Some(settings.output_name(None, stem, &suffix)),
             input_delimiter,
         ),
     };
@@ -280,12 +305,15 @@ fn run_table(args: &Args) -> anyhow::Result<()> {
     )
 }
 
-/// Field delimiter of a `.csv` or `.tsv` suffix.
-fn delimiter_of(suffix: &str) -> Option<u8> {
-    match suffix {
-        ".csv" => Some(b','),
-        ".tsv" => Some(b'\t'),
-        _ => None,
+/// Field delimiter of a path ending in `.csv` or `.tsv`, in any letter case.
+fn table_delimiter(path: &str) -> Option<u8> {
+    let extension = Path::new(path).extension()?.to_str()?;
+    if extension.eq_ignore_ascii_case("csv") {
+        Some(b',')
+    } else if extension.eq_ignore_ascii_case("tsv") {
+        Some(b'\t')
+    } else {
+        None
     }
 }
 
