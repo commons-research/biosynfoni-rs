@@ -121,7 +121,82 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(mut args: Args) -> anyhow::Result<()> {
+/// Options shared by every input mode, resolved from the command line.
+struct Settings {
+    version: Version,
+    overlap: OverlapAllowance,
+    /// Default-name tag of the `overlap`: `""`, `"_partialblock"` or `"_block"`.
+    overlap_tag: &'static str,
+    coverage: bool,
+    /// Print Fingerprints to stdout instead of saving them.
+    nosave: bool,
+    verbose: bool,
+}
+
+impl Settings {
+    /// Resolves the options for a run over `inputs` molecules, applying
+    /// Python's save/print defaults: one molecule prints, several save.
+    fn resolve(args: &Args, inputs: usize) -> anyhow::Result<Self> {
+        let version: Version = args.version.parse()?;
+        let (intersub_block, intrasub_block) = if args.noblocking {
+            (false, false)
+        } else {
+            (args.intersub_block, args.intrasub_block)
+        };
+        let overlap = OverlapAllowance {
+            intersub: !intersub_block,
+            intrasub: !intrasub_block,
+        };
+        let overlap_tag = if intrasub_block {
+            "_block"
+        } else if intersub_block {
+            "_partialblock"
+        } else {
+            ""
+        };
+
+        let mut nosave = args.nosave;
+        let mut verbose = args.verbose.then_some(true);
+        let save = if args.save {
+            true
+        } else if inputs == 1 {
+            nosave = true;
+            false
+        } else {
+            false
+        };
+        if nosave {
+            verbose.get_or_insert(false);
+        }
+        if save {
+            verbose.get_or_insert(true);
+        }
+
+        Ok(Self {
+            version,
+            overlap,
+            overlap_tag,
+            coverage: args.coverage,
+            nosave,
+            verbose: verbose.unwrap_or(false),
+        })
+    }
+
+    /// Output file name: an explicit `-o` name keeps its extension or gets
+    /// `suffix`; otherwise `MMDD_<root>_<version><overlap tag><suffix>`.
+    fn output_name(&self, explicit: Option<&str>, root: &str, suffix: &str) -> String {
+        match explicit {
+            Some(name) if name.contains('.') => name.to_owned(),
+            Some(name) => format!("{name}{suffix}"),
+            None => format!(
+                "{}{suffix}",
+                outfile_namer(&format!("{root}_{}{}", self.version, self.overlap_tag))
+            ),
+        }
+    }
+}
+
+fn run(args: Args) -> anyhow::Result<()> {
     let repr = args.repr.unwrap_or_else(|| Repr::induce(&args.input[0]));
     if repr != Repr::Smiles {
         bail!(
@@ -129,61 +204,30 @@ fn run(mut args: Args) -> anyhow::Result<()> {
             repr.name()
         );
     }
-    if args.noblocking {
-        args.intersub_block = false;
-        args.intrasub_block = false;
-    }
-    let version: Version = args.version.parse()?;
+    let settings = Settings::resolve(&args, args.input.len())?;
+    let output = settings.output_name(args.output.as_deref(), &format!("{}s", repr.name()), ".bsf");
+    run_positional(&args.input, &output, &settings)
+}
 
-    // Python's save/print defaults: one molecule prints, several save.
-    let mut nosave = args.nosave;
-    let mut verbose = args.verbose.then_some(true);
-    let save = if args.save {
-        true
-    } else if args.input.len() == 1 {
-        nosave = true;
-        false
-    } else {
-        false
-    };
-    if nosave {
-        verbose.get_or_insert(false);
-    }
-    if save {
-        verbose.get_or_insert(true);
-    }
-    let verbose = verbose.unwrap_or(false);
-
-    let output = match &args.output {
-        Some(name) if name.contains('.') => name.clone(),
-        Some(name) => format!("{name}.bsf"),
-        None => {
-            let overlap = if args.intrasub_block {
-                "_block"
-            } else if args.intersub_block {
-                "_partialblock"
-            } else {
-                ""
-            };
-            format!(
-                "{}.bsf",
-                outfile_namer(&format!("{}s_{version}{overlap}", repr.name()))
-            )
-        }
-    };
-
+/// The positional SMILES pipeline: Fingerprints for `input`, printed or saved
+/// next to `output`.
+fn run_positional(input: &[String], output: &str, settings: &Settings) -> anyhow::Result<()> {
+    let Settings {
+        version,
+        overlap,
+        coverage: with_coverage,
+        nosave,
+        verbose,
+        ..
+    } = *settings;
     let set = SubstructureSet::for_version(version)?;
-    let overlap = OverlapAllowance {
-        intersub: !args.intersub_block,
-        intrasub: !args.intrasub_block,
-    };
 
     if verbose {
-        eprintln!("looping over {} molecules...", args.input.len());
+        eprintln!("looping over {} molecules...", input.len());
     }
-    let mut fingerprints = Vec::with_capacity(args.input.len());
+    let mut fingerprints = Vec::with_capacity(input.len());
     let mut coverages = Vec::new();
-    for (index, smiles) in args.input.iter().enumerate() {
+    for (index, smiles) in input.iter().enumerate() {
         let Ok(molecule) = smiles.parse::<Molecule>() else {
             let mut errors = OpenOptions::new()
                 .create(true)
@@ -195,7 +239,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
             coverages.push(None);
             continue;
         };
-        if overlap == OverlapAllowance::ALL && !args.coverage {
+        if overlap == OverlapAllowance::ALL && !with_coverage {
             fingerprints.push(Some(set.fingerprint(&molecule)));
         } else {
             let result = set.biosynfoni(&molecule, overlap);
@@ -225,14 +269,14 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         for row in &rows {
             writeln!(stdout, "{row}")?;
         }
-        if verbose && args.coverage {
+        if verbose && with_coverage {
             eprintln!("coverages:\n{}", coverage_lines.join("\n"));
         }
         return Ok(());
     }
 
-    if args.coverage {
-        let path = sibling(&output, "_coverages.tsv");
+    if with_coverage {
+        let path = sibling(output, "_coverages.tsv");
         if verbose {
             eprintln!("writing coverages to {path}...");
         }
@@ -242,9 +286,9 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     if verbose {
         eprintln!("writing {} biosynfonies to {output}...", rows.len());
     }
-    fs::write(&output, rows.join("\n") + "\n").with_context(|| format!("writing {output}"))?;
-    let inputs = sibling(&output, "_input.tsv");
-    fs::write(&inputs, args.input.join("\n")).with_context(|| format!("writing {inputs}"))?;
+    fs::write(output, rows.join("\n") + "\n").with_context(|| format!("writing {output}"))?;
+    let inputs = sibling(output, "_input.tsv");
+    fs::write(&inputs, input.join("\n")).with_context(|| format!("writing {inputs}"))?;
 
     let smarts_path = format!("{}.smarts", outfile_namer(&format!("version_{version}")));
     let smarts: String = set
