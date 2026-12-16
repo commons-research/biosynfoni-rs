@@ -100,6 +100,10 @@ struct Args {
     /// Save even for a single molecule.
     #[arg(short = 's', long = "save")]
     save: bool,
+
+    /// Number of worker threads (default: rayon's, honouring RAYON_NUM_THREADS).
+    #[arg(short = 'j', long = "threads", value_name = "N")]
+    threads: Option<usize>,
 }
 
 /// Python's `outfile_namer`: `MMDD_<root>` with the root's directory,
@@ -205,6 +209,12 @@ impl Settings {
 }
 
 fn run(args: Args) -> anyhow::Result<()> {
+    if let Some(threads) = args.threads {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build_global()
+            .context("configuring the thread pool")?;
+    }
     let repr = args.repr.unwrap_or_else(|| Repr::induce(&args.input[0]));
     match repr {
         Repr::Smiles => {}

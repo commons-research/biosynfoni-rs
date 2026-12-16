@@ -245,3 +245,28 @@ fn csv_requires_exactly_one_path_and_a_smiles_column() {
     let two = biosynfoni(&dir, &["a.csv", "a.csv"]);
     assert!(!two.status.success());
 }
+
+#[test]
+fn csv_single_thread_output_matches_default_threads() {
+    let dir = scratch_dir("csv-threads");
+    fs::write(
+        dir.join("in.csv"),
+        "smiles\nCC(=O)CC=O\nC1CCCCC1\nnot smiles\n",
+    )
+    .unwrap();
+    for (name, extra) in [("one.csv", &["-j", "1"][..]), ("default.csv", &[][..])] {
+        let mut args = vec!["-o", name];
+        args.extend_from_slice(extra);
+        args.push("in.csv");
+        let out = biosynfoni(&dir, &args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert_eq!(
+        fs::read(dir.join("one.csv")).unwrap(),
+        fs::read(dir.join("default.csv")).unwrap()
+    );
+}
