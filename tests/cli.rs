@@ -101,3 +101,147 @@ fn rejects_non_smiles_input() {
     let out = biosynfoni(&dir, &["InChI=1S/CH4/h1H4"]);
     assert!(!out.status.success());
 }
+
+const KEY_IDS: &str = "co_coa,co_nadh,co_nadph,allstnd_aminos,nonstnd_aminos,s_openpyr_C6O6,s_openfur_C5O5,s_pyranose_C5O4,s_furanose_C4O3,d_indoleC2N_12,d_phenylC2N_9,d_c5n_6,d_c4n_5,d_phenylC3_9_strict,d_phenylC2_8_strict,d_phenylC1_7_strict,d_isoprene_5,d2_acetyl_C2O1,d2_methylmalonyl_C3,d_ethyl_2,d_methyl_1,phosphate_2,sulfonate_2,hal_f,hal_cl,hal_br,hal_i,n_nitrate_1,o_epoxy_1,o_ether_1,o_hydroxyl_1,r_c3,r_c4,r_c5,r_c6,r_c7,r_c8,r_c9,r_c10";
+/// Counts of `CC(=O)CC=O` under `full_1103` with all Overlap allowed.
+const ACETYL_COUNTS: &str =
+    "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,3,1,3,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0";
+/// Counts of `C1CCCCC1` under `full_1103` with all Overlap allowed.
+const CYCLOHEXANE_COUNTS: &str =
+    "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0";
+const EMPTY_COUNTS: &str = ",,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,";
+
+fn files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn csv_in_csv_out_appends_key_columns_and_writes_nothing_else() {
+    let dir = scratch_dir("csv-basic");
+    fs::write(
+        dir.join("in.csv"),
+        "id,smiles,name\n1,CC(=O)CC=O,\"a, b\"\n2,C1CCCCC1,c\n",
+    )
+    .unwrap();
+    let out = biosynfoni(&dir, &["-o", "out.csv", "in.csv"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("out.csv")).unwrap(),
+        format!(
+            "id,smiles,name,{KEY_IDS}\n1,CC(=O)CC=O,\"a, b\",{ACETYL_COUNTS}\n2,C1CCCCC1,c,{CYCLOHEXANE_COUNTS}\n"
+        )
+    );
+    assert_eq!(files(&dir), ["in.csv", "out.csv"]);
+}
+
+#[test]
+fn csv_output_keeps_row_order_across_chunk_boundaries() {
+    let dir = scratch_dir("csv-chunks");
+    let mut input = String::from("id,smiles\n");
+    let mut expected = format!("id,smiles,{KEY_IDS}\n");
+    for i in 0..10_003 {
+        let (smiles, counts) = if i % 3 == 0 {
+            ("CC(=O)CC=O", ACETYL_COUNTS)
+        } else {
+            ("C1CCCCC1", CYCLOHEXANE_COUNTS)
+        };
+        input.push_str(&format!("{i},{smiles}\n"));
+        expected.push_str(&format!("{i},{smiles},{counts}\n"));
+    }
+    fs::write(dir.join("in.csv"), input).unwrap();
+    let out = biosynfoni(&dir, &["-o", "out.csv", "in.csv"]);
+    assert!(out.status.success());
+    assert!(fs::read_to_string(dir.join("out.csv")).unwrap() == expected);
+}
+
+#[test]
+fn csv_version_and_overlap_flags_change_columns_and_counts() {
+    let dir = scratch_dir("csv-flags");
+    fs::write(dir.join("in.csv"), "smiles\nC1CCCCC1\n").unwrap();
+    let blocked = biosynfoni(&dir, &["-l", "-a", "-o", "blocked.csv", "in.csv"]);
+    assert!(blocked.status.success());
+    let allowed = biosynfoni(&dir, &["-n", "-o", "allowed.csv", "in.csv"]);
+    assert!(allowed.status.success());
+    let blocked = fs::read_to_string(dir.join("blocked.csv")).unwrap();
+    let allowed = fs::read_to_string(dir.join("allowed.csv")).unwrap();
+    assert_eq!(
+        blocked.lines().nth(1).unwrap(),
+        "C1CCCCC1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0"
+    );
+    assert_eq!(
+        allowed.lines().nth(1).unwrap(),
+        format!("C1CCCCC1,{CYCLOHEXANE_COUNTS}")
+    );
+
+    let regular = biosynfoni(&dir, &["-v", "regular_1008", "-o", "regular.csv", "in.csv"]);
+    assert!(regular.status.success());
+    let regular = fs::read_to_string(dir.join("regular.csv")).unwrap();
+    assert_eq!(regular.lines().next().unwrap().split(',').count(), 1 + 29);
+}
+
+#[test]
+fn csv_invalid_row_has_empty_cells_and_is_logged() {
+    let dir = scratch_dir("csv-invalid");
+    fs::write(dir.join("in.csv"), "id,smiles\n1,C1CCCCC1\n2,C((\n").unwrap();
+    let out = biosynfoni(&dir, &["-o", "out.csv", "in.csv"]);
+    assert!(out.status.success());
+    assert_eq!(
+        fs::read_to_string(dir.join("out.csv")).unwrap(),
+        format!("id,smiles,{KEY_IDS}\n1,C1CCCCC1,{CYCLOHEXANE_COUNTS}\n2,C((,{EMPTY_COUNTS}\n")
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("biosynfoni.err")).unwrap(),
+        "1\tC((\n"
+    );
+}
+
+#[test]
+fn csv_default_output_name_is_dated_with_stem_version_and_suffix() {
+    let dir = scratch_dir("csv-default-name");
+    fs::write(dir.join("mols.csv"), "smiles\nC1CCCCC1\n").unwrap();
+    let out = biosynfoni(&dir, &["-l", "mols.csv"]);
+    assert!(out.status.success());
+    let names = files(&dir);
+    assert_eq!(names.len(), 2, "{names:?}");
+    let output = names.iter().find(|n| *n != "mols.csv").unwrap();
+    let (date, rest) = output.split_at(4);
+    assert!(date.bytes().all(|b| b.is_ascii_digit()), "{output}");
+    assert_eq!(rest, "_mols_full_1103_partialblock.csv");
+}
+
+#[test]
+fn csv_repr_flag_forces_table_input() {
+    let dir = scratch_dir("csv-repr");
+    fs::write(dir.join("mols.txt"), "smiles\nC1CCCCC1\n").unwrap();
+    let out = biosynfoni(&dir, &["-r", "csv", "-o", "out.csv", "mols.txt"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(dir.join("out.csv").exists());
+}
+
+#[test]
+fn csv_requires_exactly_one_path_and_a_smiles_column() {
+    let dir = scratch_dir("csv-errors");
+    fs::write(dir.join("a.csv"), "id,structure\n1,C1CCCCC1\n").unwrap();
+    let missing = biosynfoni(&dir, &["a.csv"]);
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("id, structure"),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    let two = biosynfoni(&dir, &["a.csv", "a.csv"]);
+    assert!(!two.status.success());
+}
