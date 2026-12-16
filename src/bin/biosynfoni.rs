@@ -246,6 +246,13 @@ fn run(args: Args) -> anyhow::Result<()> {
             repr.name()
         ),
     }
+    if let Some(path) = args
+        .input
+        .iter()
+        .find(|input| table_delimiter(input).is_some())
+    {
+        bail!("`{path}` looks like a table; pass it as the only input");
+    }
     let settings = Settings::resolve(&args, Inputs::Molecules(args.input.len()))?;
     let output = settings.output_name(args.output.as_deref(), &format!("{}s", repr.name()), ".bsf");
     run_positional(&args.input, &output, &settings)
@@ -345,9 +352,11 @@ fn run_positional(input: &[String], output: &str, settings: &Settings) -> anyhow
     }
     let mut fingerprints = Vec::with_capacity(input.len());
     let mut coverages = Vec::new();
+    let mut failed = 0;
     for (index, smiles) in input.iter().enumerate() {
         let Ok(molecule) = smiles.parse::<Molecule>() else {
-            log_invalid_smiles(index, smiles)?;
+            eprintln!("invalid SMILES at {index}: {smiles}");
+            failed += 1;
             fingerprints.push(None);
             coverages.push(None);
             continue;
@@ -358,6 +367,12 @@ fn run_positional(input: &[String], output: &str, settings: &Settings) -> anyhow
             let result = set.biosynfoni(&molecule, overlap);
             coverages.push(Some(result.coverage()));
             fingerprints.push(Some(result.fingerprint()));
+        }
+    }
+    if failed > 0 {
+        eprintln!("{failed} of {} molecules failed to parse", input.len());
+        if failed == input.len() {
+            bail!("no molecule parsed");
         }
     }
 
@@ -400,16 +415,6 @@ fn run_positional(input: &[String], output: &str, settings: &Settings) -> anyhow
         eprintln!("writing {} biosynfonies to {output}...", rows.len());
     }
     fs::write(output, rows.join("\n") + "\n").with_context(|| format!("writing {output}"))?;
-    let inputs = sibling(output, "_input.tsv");
-    fs::write(&inputs, input.join("\n")).with_context(|| format!("writing {inputs}"))?;
-
-    let smarts_path = format!("{}.smarts", outfile_namer(&format!("version_{version}")));
-    let smarts: String = set
-        .keys()
-        .iter()
-        .map(|key| format!("{}\t{}\n", key.id(), key.smarts()))
-        .collect();
-    fs::write(&smarts_path, smarts).with_context(|| format!("writing {smarts_path}"))?;
 
     if verbose {
         eprintln!("done");

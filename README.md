@@ -13,6 +13,12 @@ SMARTS parsing and matching use [smarts-rs](https://github.com/earth-metabolome-
 cargo install --path .
 ```
 
+This installs the `biosynfoni` command. To run from the checkout without installing, put the CLI arguments after `--` and leave out the binary name:
+
+```sh
+cargo run --release -- molecules.csv -o fps.csv
+```
+
 ## Library usage
 
 Fingerprint with the default version (`full_1103`, 39 keys), all overlap allowed:
@@ -103,7 +109,7 @@ assert!(result.matches_for("nitrogen").is_none());
 # one molecule: prints the fingerprint
 biosynfoni "CC(=O)CC=O"
 
-# several molecules: saves MMDD_smiless_full_1103.bsf, _input.tsv and the version SMARTS
+# several molecules: saves MMDD_smiless_full_1103.bsf; invalid SMILES are reported on stderr
 biosynfoni "CC(=O)CC=O" "C1CCCCC1"
 
 # block all overlap, write coverages, custom output name and version

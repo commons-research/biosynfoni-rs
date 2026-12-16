@@ -46,7 +46,7 @@ fn single_smiles_prints_fingerprint() {
 }
 
 #[test]
-fn invalid_smiles_prints_none_and_logs_error() {
+fn invalid_smiles_prints_none_and_reports_on_stderr() {
     let dir = scratch_dir("invalid");
     let out = biosynfoni(&dir, &["-p", SMILES[0], "C(("]);
     assert!(out.status.success());
@@ -55,13 +55,34 @@ fn invalid_smiles_prints_none_and_logs_error() {
         format!("{}\nNone\n", row(SMILES[0]))
     );
     assert_eq!(
-        fs::read_to_string(dir.join("biosynfoni.err")).unwrap(),
-        "1\tC((\n"
+        String::from_utf8(out.stderr).unwrap(),
+        "invalid SMILES at 1: C((\n1 of 2 molecules failed to parse\n"
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "no error file");
+}
+
+#[test]
+fn all_smiles_invalid_fails() {
+    let dir = scratch_dir("all-invalid");
+    let out = biosynfoni(&dir, &["-o", "fps", "C((", "biosynfoni"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("2 of 2 molecules failed to parse"));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "nothing saved");
+}
+
+#[test]
+fn table_path_among_smiles_is_rejected() {
+    let dir = scratch_dir("mixed");
+    let out = biosynfoni(&dir, &["biosynfoni", "molecules.csv"]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("`molecules.csv` looks like a table; pass it as the only input")
     );
 }
 
 #[test]
-fn multiple_smiles_save_fingerprints_coverage_inputs_and_version() {
+fn multiple_smiles_save_only_fingerprints_and_coverage() {
     let dir = scratch_dir("save");
     let out = biosynfoni(&dir, &["-c", "-o", "fps", SMILES[0], SMILES[1]]);
     assert!(
@@ -78,20 +99,9 @@ fn multiple_smiles_save_fingerprints_coverage_inputs_and_version() {
         "1.0\n1.0\n"
     );
     assert_eq!(
-        fs::read_to_string(dir.join("fps_input.tsv")).unwrap(),
-        SMILES.join("\n")
-    );
-    let smarts = fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .find(|name| name.ends_with("_version_full_1103.smarts"))
-        .expect("version SMARTS file");
-    assert_eq!(
-        fs::read_to_string(dir.join(smarts))
-            .unwrap()
-            .lines()
-            .count(),
-        39
+        fs::read_dir(&dir).unwrap().count(),
+        2,
+        "only .bsf and coverages"
     );
 }
 
