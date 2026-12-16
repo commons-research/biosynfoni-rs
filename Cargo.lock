@@ -104,6 +104,7 @@ dependencies = [
  "elements_rs",
  "smarts-rs",
  "smiles-rs",
+ "thiserror",
 ]
 
 [[package]]
