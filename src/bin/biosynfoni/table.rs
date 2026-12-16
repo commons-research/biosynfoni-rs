@@ -178,7 +178,7 @@ fn write_chunk<W: Write>(
 /// newlines count once.
 fn count_rows(table: &Table<'_>) -> anyhow::Result<u64> {
     let mut reader = ReaderBuilder::new()
-        .delimiter(table.delimiter)
+        .delimiter(table.input_delimiter)
         .from_path(table.input)
         .with_context(|| format!("opening {}", table.input))?;
     let mut record = csv::ByteRecord::new();
