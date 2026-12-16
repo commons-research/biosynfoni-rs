@@ -232,9 +232,6 @@ fn run_table(args: &Args) -> anyhow::Result<()> {
     if settings.nosave {
         bail!("printing a table to stdout (-p) is not supported yet");
     }
-    if settings.coverage {
-        bail!("a coverage column (-c) is not supported yet");
-    }
     let path = std::path::Path::new(input);
     let file_name = path
         .file_name()

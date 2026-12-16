@@ -245,3 +245,31 @@ fn csv_requires_exactly_one_path_and_a_smiles_column() {
     let two = biosynfoni(&dir, &["a.csv", "a.csv"]);
     assert!(!two.status.success());
 }
+
+#[test]
+fn csv_coverage_flag_appends_coverage_column_without_side_file() {
+    let dir = scratch_dir("csv-coverage");
+    fs::write(dir.join("in.csv"), "id,smiles\n1,CC(=O)CC=O\n2,C((\n").unwrap();
+    let out = biosynfoni(&dir, &["-c", "-o", "out.csv", "in.csv"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("out.csv")).unwrap(),
+        format!(
+            "id,smiles,{KEY_IDS},coverage\n1,CC(=O)CC=O,{ACETYL_COUNTS},1.0\n2,C((,{EMPTY_COUNTS},\n"
+        )
+    );
+    assert!(!files(&dir).iter().any(|n| n.contains("coverages")));
+}
+
+#[test]
+fn csv_coverage_flag_rejects_input_coverage_header() {
+    let dir = scratch_dir("csv-coverage-header");
+    fs::write(dir.join("in.csv"), "smiles,coverage\nC1CCCCC1,x\n").unwrap();
+    let out = biosynfoni(&dir, &["-c", "-o", "out.csv", "in.csv"]);
+    assert!(!out.status.success());
+    assert_eq!(files(&dir), ["in.csv"]);
+}

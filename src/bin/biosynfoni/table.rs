@@ -13,6 +13,9 @@ use super::{Settings, log_invalid_smiles};
 /// Rows fingerprinted and written per batch, which bounds memory use.
 const CHUNK_ROWS: usize = 10_000;
 
+/// Header of the Coverage column that `-c` appends after the key columns.
+const COVERAGE_COLUMN: &str = "coverage";
+
 /// Name of the SMILES column when none is chosen.
 pub const DEFAULT_SMILES_COLUMN: &str = "smiles";
 
@@ -58,6 +61,13 @@ pub fn run(table: &Table<'_>, settings: &Settings) -> anyhow::Result<()> {
         }
     }
 
+    if settings.coverage && headers.iter().any(|header| header == COVERAGE_COLUMN) {
+        bail!(
+            "{} already has a column named `{COVERAGE_COLUMN}`, which -c would add",
+            table.input
+        );
+    }
+
     let file = File::create(table.output).with_context(|| format!("creating {}", table.output))?;
     let mut writer = WriterBuilder::new()
         .delimiter(table.delimiter)
@@ -65,6 +75,9 @@ pub fn run(table: &Table<'_>, settings: &Settings) -> anyhow::Result<()> {
     let mut header_row = headers.clone();
     for key in set.keys() {
         header_row.push_field(key.id());
+    }
+    if settings.coverage {
+        header_row.push_field(COVERAGE_COLUMN);
     }
     writer.write_record(&header_row)?;
 
@@ -107,18 +120,32 @@ fn write_chunk<W: Write>(
         .iter()
         .map(|record| record.get(smiles_index).unwrap_or_default())
         .collect();
-    let results = set.fingerprints(&smiles, settings.overlap);
+    let results: Vec<_> = if settings.coverage {
+        set.fingerprints_with_coverage(&smiles, settings.overlap)
+            .into_iter()
+            .map(|result| result.map(|(fingerprint, coverage)| (fingerprint, Some(coverage))))
+            .collect()
+    } else {
+        set.fingerprints(&smiles, settings.overlap)
+            .into_iter()
+            .map(|result| result.map(|fingerprint| (fingerprint, None)))
+            .collect()
+    };
     for (offset, (record, result)) in chunk.iter().zip(results).enumerate() {
         let mut row = record.clone();
         match result {
-            Ok(fingerprint) => {
+            Ok((fingerprint, coverage)) => {
                 for count in fingerprint {
                     row.push_field(&count.to_string());
+                }
+                if let Some(coverage) = coverage {
+                    row.push_field(&format!("{coverage:?}"));
                 }
             }
             Err(_) => {
                 log_invalid_smiles(first_row + offset, smiles[offset])?;
-                for _ in 0..set.len() {
+                let columns = set.len() + usize::from(settings.coverage);
+                for _ in 0..columns {
                     row.push_field("");
                 }
             }
