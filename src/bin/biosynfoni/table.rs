@@ -22,9 +22,10 @@ pub const DEFAULT_SMILES_COLUMN: &str = "smiles";
 /// Where a table is read from and written to.
 pub struct Table<'a> {
     pub input: &'a str,
-    pub output: &'a str,
-    /// Field delimiter of the input and the output.
-    pub delimiter: u8,
+    /// Output file, or `None` for stdout.
+    pub output: Option<&'a str>,
+    pub input_delimiter: u8,
+    pub output_delimiter: u8,
     pub smiles_column: &'a str,
 }
 
@@ -33,7 +34,7 @@ pub struct Table<'a> {
 pub fn run(table: &Table<'_>, settings: &Settings) -> anyhow::Result<()> {
     let set = SubstructureSet::for_version(settings.version)?;
     let mut reader = ReaderBuilder::new()
-        .delimiter(table.delimiter)
+        .delimiter(table.input_delimiter)
         .from_path(table.input)
         .with_context(|| format!("opening {}", table.input))?;
     let headers = reader
@@ -68,10 +69,16 @@ pub fn run(table: &Table<'_>, settings: &Settings) -> anyhow::Result<()> {
         );
     }
 
-    let file = File::create(table.output).with_context(|| format!("creating {}", table.output))?;
+    let (sink, destination): (Box<dyn Write>, &str) = match table.output {
+        Some(path) => (
+            Box::new(File::create(path).with_context(|| format!("creating {path}"))?),
+            path,
+        ),
+        None => (Box::new(std::io::stdout().lock()), "stdout"),
+    };
     let mut writer = WriterBuilder::new()
-        .delimiter(table.delimiter)
-        .from_writer(file);
+        .delimiter(table.output_delimiter)
+        .from_writer(sink);
     let mut header_row = headers.clone();
     for key in set.keys() {
         header_row.push_field(key.id());
@@ -100,9 +107,9 @@ pub fn run(table: &Table<'_>, settings: &Settings) -> anyhow::Result<()> {
     }
     writer
         .flush()
-        .with_context(|| format!("writing {}", table.output))?;
+        .with_context(|| format!("writing {destination}"))?;
     if settings.verbose {
-        eprintln!("wrote {done} rows to {}", table.output);
+        eprintln!("wrote {done} rows to {destination}");
     }
     Ok(())
 }

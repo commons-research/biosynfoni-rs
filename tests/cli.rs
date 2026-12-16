@@ -247,6 +247,101 @@ fn csv_requires_exactly_one_path_and_a_smiles_column() {
 }
 
 #[test]
+fn csv_smiles_column_selects_a_named_column() {
+    let dir = scratch_dir("csv-column");
+    fs::write(
+        dir.join("a.csv"),
+        "smiles,structure
+not a molecule,C1CCCCC1
+",
+    )
+    .unwrap();
+    let out = biosynfoni(
+        &dir,
+        &["--smiles-column", "structure", "-o", "out.csv", "a.csv"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("out.csv")).unwrap(),
+        format!("smiles,structure,{KEY_IDS}\nnot a molecule,C1CCCCC1,{CYCLOHEXANE_COUNTS}\n")
+    );
+}
+
+#[test]
+fn csv_header_equal_to_a_key_id_fails_before_writing() {
+    let dir = scratch_dir("csv-collision");
+    fs::write(dir.join("a.csv"), "smiles,hal_cl\nC1CCCCC1,1\n").unwrap();
+    let out = biosynfoni(&dir, &["-o", "out.csv", "a.csv"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("hal_cl"));
+    assert_eq!(files(&dir), ["a.csv"]);
+}
+
+#[test]
+fn tsv_input_converts_to_csv_output() {
+    let dir = scratch_dir("tsv-to-csv");
+    fs::write(dir.join("in.tsv"), "id\tsmiles\n1\tC1CCCCC1\n").unwrap();
+    let out = biosynfoni(&dir, &["-o", "out.csv", "in.tsv"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("out.csv")).unwrap(),
+        format!("id,smiles,{KEY_IDS}\n1,C1CCCCC1,{CYCLOHEXANE_COUNTS}\n")
+    );
+}
+
+#[test]
+fn tsv_default_output_keeps_the_tsv_suffix() {
+    let dir = scratch_dir("tsv-default");
+    fs::write(dir.join("mols.tsv"), "smiles\nC1CCCCC1\n").unwrap();
+    assert!(biosynfoni(&dir, &["mols.tsv"]).status.success());
+    assert!(
+        files(&dir)
+            .iter()
+            .any(|n| n.ends_with("_mols_full_1103.tsv"))
+    );
+}
+
+#[test]
+fn csv_output_needs_a_csv_or_tsv_suffix() {
+    let dir = scratch_dir("csv-bad-output");
+    fs::write(dir.join("a.csv"), "smiles\nC1CCCCC1\n").unwrap();
+    for name in ["out.txt", "out"] {
+        let out = biosynfoni(&dir, &["-o", name, "a.csv"]);
+        assert!(!out.status.success(), "{name}");
+    }
+    assert_eq!(files(&dir), ["a.csv"]);
+}
+
+#[test]
+fn csv_nosave_prints_the_table_with_the_input_delimiter_and_writes_nothing() {
+    let dir = scratch_dir("csv-print");
+    fs::write(dir.join("in.tsv"), "smiles\nC1CCCCC1\n").unwrap();
+    let out = biosynfoni(&dir, &["-p", "in.tsv"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!(
+            "smiles\t{}\nC1CCCCC1\t{}\n",
+            KEY_IDS.replace(',', "\t"),
+            CYCLOHEXANE_COUNTS.replace(',', "\t")
+        )
+    );
+    assert_eq!(files(&dir), ["in.tsv"]);
+}
+
+#[test]
 fn csv_coverage_flag_appends_coverage_column_without_side_file() {
     let dir = scratch_dir("csv-coverage");
     fs::write(dir.join("in.csv"), "id,smiles\n1,CC(=O)CC=O\n2,C((\n").unwrap();
