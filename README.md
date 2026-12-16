@@ -29,6 +29,23 @@ assert_eq!(fp.len(), 39);
 # Ok::<(), biosynfoni_rs::Error>(())
 ```
 
+Molecules are converted to their canonical tautomer before detection, so a peptide written as an
+imidic acid (`N=C(O)`) gets the Fingerprint of its amide form (`NC(=O)`). Pass
+`TautomerNormalisation::Off` to keep the tautomer as written, which is what the reference
+implementation (and the RDKit parity tests) do:
+
+```rust
+use biosynfoni_rs::{Molecule, SubstructureSet, TautomerNormalisation};
+
+let set = SubstructureSet::default_version();
+let amide = biosynfoni_rs::fingerprint("CC(N)=O")?;
+assert_eq!(biosynfoni_rs::fingerprint("CC(=N)O")?, amide);
+
+let as_written = Molecule::parse("CC(=N)O", TautomerNormalisation::Off)?;
+assert_ne!(set.fingerprint(&as_written), amide);
+# Ok::<(), biosynfoni_rs::Error>(())
+```
+
 Choose a version and block overlapping matches; inspect matches and coverage:
 
 ```rust
@@ -48,19 +65,20 @@ for (key, matches) in result.iter() {
 # Ok::<(), biosynfoni_rs::Error>(())
 ```
 
-Fingerprints of many SMILES at once, in parallel and in input order; a SMILES that does not parse gives an error at its index:
+Fingerprints of many SMILES at once, in parallel and in input order; a SMILES that does not parse gives an error at its index. The batch functions take the same tautomer option as `Molecule`:
 
 ```rust
-use biosynfoni_rs::{OverlapAllowance, SubstructureSet};
+use biosynfoni_rs::{OverlapAllowance, SubstructureSet, TautomerNormalisation};
 
 let set = SubstructureSet::default_version();
 let smiles = ["CC(=O)CC=O", "not a smiles", "C1CCCCC1"];
-let results = set.fingerprints(&smiles, OverlapAllowance::ALL);
+let results = set.fingerprints(&smiles, OverlapAllowance::ALL, TautomerNormalisation::Canonical);
 assert_eq!(results[0].as_ref().unwrap()[17], 3);
 assert!(results[1].is_err());
 assert_eq!(results[2].as_ref().unwrap()[19], 6);
 
-let with_coverage = set.fingerprints_with_coverage(&smiles, OverlapAllowance::NONE);
+let with_coverage =
+    set.fingerprints_with_coverage(&smiles, OverlapAllowance::NONE, TautomerNormalisation::Canonical);
 assert_eq!(with_coverage[0].as_ref().unwrap().1, 1.0);
 ```
 
@@ -103,6 +121,16 @@ assert!(result.matches_for("nitrogen").is_none());
 # Ok::<(), biosynfoni_rs::Error>(())
 ```
 
+## Tautomer normalisation
+
+Since 0.4 every molecule is converted to its canonical tautomer before detection, so a Fingerprint depends on the molecule and not on where its SMILES writes mobile hydrogens. Without it, one peptide written as an imidic acid and as an amide gives different counts (`o_hydroxyl_1`, `allstnd_aminos`, `nonstnd_aminos`, `o_ether_1`). Fingerprints computed with 0.3 and earlier equal the 0.4 ones only for molecules without mobile hydrogens, or with normalisation off.
+
+The tautomer is chosen as RDKit's `TautomerEnumerator` does: enumerate tautomers with the transform rules, score them (aromatic rings, C=O and other carbonyl-like groups, penalties for unusual forms), and keep the highest score, breaking ties by canonical SMILES. This release has one rule, the 1,3 shift of RDKit's `1,3 heteroatom H shift` (amide and imidic acid, thioamide, lactam and lactim, amidine); other rules follow in later releases. Heavy atoms keep their ids: normalisation moves hydrogens and bond orders only, atom ids in matches and highlight mappings index the prepared `Molecule`, and Coverage is computed on it. Stereochemistry is dropped, as it already is when explicit hydrogens are folded.
+
+Enumeration is bounded at 1,000 tautomers and 1,000 transforms. A molecule is split into independent regions of atoms that exchange hydrogens, and each region is enumerated and scored on its own with those caps, so a peptide with dozens of imidic acid groups converges to its all-amide form wherever its SMILES starts. When a cap is hit the best tautomer found so far is kept, deterministically. Molecules without a mobile-hydrogen site skip the search.
+
+To reproduce the reference implementation, use `TautomerNormalisation::Off` in the library (`Molecule::parse`, `Molecule::with_normalisation`, and the batch functions) or `--no-tautomer-normalisation` on the command line.
+
 ## CLI usage
 
 ```sh
@@ -114,6 +142,9 @@ biosynfoni "CC(=O)CC=O" "C1CCCCC1"
 
 # block all overlap, write coverages, custom output name and version
 biosynfoni -l -a -c -v regular_1008 -o fps "CC(=O)CC=O" "C1CCCCC1"
+
+# keep each molecule's tautomer as written (reference-implementation behaviour)
+biosynfoni --no-tautomer-normalisation "CC(=N)O"
 
 # SMILES with '.' must be marked explicitly
 biosynfoni -r smiles "[Na+].[Cl-]"

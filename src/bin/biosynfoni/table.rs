@@ -156,12 +156,12 @@ fn write_chunk<W: Write>(
         })
         .collect();
     let results: Vec<_> = if settings.coverage {
-        set.fingerprints_with_coverage(&smiles, settings.overlap)
+        set.fingerprints_with_coverage(&smiles, settings.overlap, settings.normalisation)
             .into_iter()
             .map(|result| result.map(|(fingerprint, coverage)| (fingerprint, Some(coverage))))
             .collect()
     } else {
-        set.fingerprints(&smiles, settings.overlap)
+        set.fingerprints(&smiles, settings.overlap, settings.normalisation)
             .into_iter()
             .map(|result| result.map(|fingerprint| (fingerprint, None)))
             .collect()

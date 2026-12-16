@@ -1,6 +1,6 @@
 //! Batch Fingerprints through the public interface.
 
-use biosynfoni_rs::{Error, OverlapAllowance, SubstructureSet};
+use biosynfoni_rs::{Error, OverlapAllowance, SubstructureSet, TautomerNormalisation};
 
 const KETO_ALDEHYDE: &str = "CC(=O)CC=O";
 const CYCLOHEXANE: &str = "C1CCCCC1";
@@ -29,7 +29,11 @@ fn default_set() -> &'static SubstructureSet {
 #[test]
 fn fingerprints_equal_fixed_counts_in_input_order() {
     let batch = [KETO_ALDEHYDE, CYCLOHEXANE, KETO_ALDEHYDE];
-    let results = default_set().fingerprints(&batch, OverlapAllowance::ALL);
+    let results = default_set().fingerprints(
+        &batch,
+        OverlapAllowance::ALL,
+        TautomerNormalisation::Canonical,
+    );
     let counts: Vec<_> = results.into_iter().map(Result::unwrap).collect();
     assert_eq!(
         counts,
@@ -44,7 +48,11 @@ fn invalid_smiles_fails_only_at_its_index() {
         "C(".to_string(),
         CYCLOHEXANE.to_string(),
     ];
-    let results = default_set().fingerprints(&batch, OverlapAllowance::ALL);
+    let results = default_set().fingerprints(
+        &batch,
+        OverlapAllowance::ALL,
+        TautomerNormalisation::Canonical,
+    );
     assert_eq!(results.len(), 3);
     assert_eq!(results[0].as_ref().unwrap(), &keto_aldehyde_all());
     assert!(matches!(results[1], Err(Error::InvalidSmiles(_))));
@@ -54,7 +62,11 @@ fn invalid_smiles_fails_only_at_its_index() {
 #[test]
 fn blocked_overlap_gives_different_fixed_counts() {
     let batch = [KETO_ALDEHYDE, CYCLOHEXANE];
-    let results = default_set().fingerprints(&batch, OverlapAllowance::NONE);
+    let results = default_set().fingerprints(
+        &batch,
+        OverlapAllowance::NONE,
+        TautomerNormalisation::Canonical,
+    );
     let counts: Vec<_> = results.into_iter().map(Result::unwrap).collect();
     assert_eq!(counts, [dense(&[(17, 2)]), dense(&[(19, 3)])]);
 }
@@ -62,7 +74,11 @@ fn blocked_overlap_gives_different_fixed_counts() {
 #[test]
 fn coverage_is_returned_with_counts_and_errors_stay_in_place() {
     let batch = [KETO_ALDEHYDE, "C(", CYCLOHEXANE];
-    let results = default_set().fingerprints_with_coverage(&batch, OverlapAllowance::NONE);
+    let results = default_set().fingerprints_with_coverage(
+        &batch,
+        OverlapAllowance::NONE,
+        TautomerNormalisation::Canonical,
+    );
     assert_eq!(results[0].as_ref().unwrap(), &(dense(&[(17, 2)]), 1.0));
     assert!(matches!(results[1], Err(Error::InvalidSmiles(_))));
     assert_eq!(results[2].as_ref().unwrap(), &(dense(&[(19, 3)]), 1.0));
@@ -73,7 +89,11 @@ fn empty_batch_gives_empty_results() {
     let none: [&str; 0] = [];
     assert!(
         default_set()
-            .fingerprints(&none, OverlapAllowance::ALL)
+            .fingerprints(
+                &none,
+                OverlapAllowance::ALL,
+                TautomerNormalisation::Canonical
+            )
             .is_empty()
     );
 }
