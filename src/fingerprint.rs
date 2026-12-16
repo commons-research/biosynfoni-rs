@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use rayon::prelude::*;
 use smarts_rs::{CompiledQuery, QueryMol};
 
 use crate::Error;
@@ -226,6 +227,50 @@ impl SubstructureSet {
                     .match_count(molecule.prepared())
                     .min(MAX_MATCHES_PER_SUBSTRUCTURE)
             })
+            .collect()
+    }
+
+    /// Fingerprints of many SMILES strings, computed in parallel with rayon.
+    ///
+    /// Results are in input order, one per SMILES; a string smiles-rs rejects
+    /// gives [`Error::InvalidSmiles`] at its index. When all overlap is allowed
+    /// the matches are only counted, not materialised.
+    #[must_use]
+    pub fn fingerprints<S: AsRef<str> + Sync>(
+        &self,
+        smiles: &[S],
+        overlap: OverlapAllowance,
+    ) -> Vec<Result<Vec<usize>, Error>> {
+        Self::par_parse(smiles, |molecule| {
+            if overlap == OverlapAllowance::ALL {
+                self.fingerprint(molecule)
+            } else {
+                self.biosynfoni(molecule, overlap).fingerprint()
+            }
+        })
+    }
+
+    /// Like [`fingerprints`](Self::fingerprints), also returning each molecule's Coverage.
+    #[must_use]
+    pub fn fingerprints_with_coverage<S: AsRef<str> + Sync>(
+        &self,
+        smiles: &[S],
+        overlap: OverlapAllowance,
+    ) -> Vec<Result<(Vec<usize>, f64), Error>> {
+        Self::par_parse(smiles, |molecule| {
+            let result = self.biosynfoni(molecule, overlap);
+            (result.fingerprint(), result.coverage())
+        })
+    }
+
+    /// Parses every SMILES in parallel and maps each molecule with `f`, in input order.
+    fn par_parse<S: AsRef<str> + Sync, T: Send>(
+        smiles: &[S],
+        f: impl Fn(&Molecule) -> T + Sync,
+    ) -> Vec<Result<T, Error>> {
+        smiles
+            .par_iter()
+            .map(|smiles| Ok(f(&smiles.as_ref().parse::<Molecule>()?)))
             .collect()
     }
 

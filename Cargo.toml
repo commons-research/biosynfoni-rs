@@ -1,6 +1,6 @@
 [package]
 name = "biosynfoni-rs"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 
 [dependencies]
@@ -8,13 +8,16 @@ elements_rs = "0.2.9"
 smarts-rs = "0.2.0"
 smiles-rs = "0.3.0"
 thiserror = { version = "2", default-features = false }
+rayon = "1"
 anyhow = { version = "1", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
+csv = { version = "1", optional = true }
+indicatif = { version = "0.18", optional = true }
 
 [features]
 default = ["cli"]
-cli = ["dep:anyhow", "dep:chrono", "dep:clap"]
+cli = ["dep:anyhow", "dep:chrono", "dep:clap", "dep:csv", "dep:indicatif"]
 
 [[bin]]
 name = "biosynfoni"
