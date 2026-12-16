@@ -1,17 +1,30 @@
 //! Molecules prepared for substructure detection.
 
-use core::fmt::Write;
 use core::str::FromStr;
-use std::collections::HashMap;
 
 use elements_rs::Element;
 use smarts_rs::PreparedTarget;
 use smiles_rs::Smiles;
-use smiles_rs::atom::Atom;
-use smiles_rs::bond::bond_edge::BondEdge;
-use smiles_rs::bond::{Bond, BondDescriptor};
 
 use crate::Error;
+use crate::rewrite::{Rewrite, other_end};
+use crate::tautomer;
+
+/// Whether molecule preparation converts a molecule to its canonical tautomer.
+///
+/// Fingerprints then depend on the molecule, not on how its SMILES places
+/// mobile hydrogens: an imidic acid (`N=C(O)`) is fingerprinted as the amide
+/// (`NC(=O)`). [`Canonical`](Self::Canonical) is the default;
+/// [`Off`](Self::Off) keeps the tautomer as written, which is what the
+/// reference implementation does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TautomerNormalisation {
+    /// Replace the molecule by its canonical tautomer.
+    #[default]
+    Canonical,
+    /// Keep the tautomer as written.
+    Off,
+}
 
 /// A molecule prepared for substructure detection.
 ///
@@ -20,29 +33,45 @@ use crate::Error;
 /// into their neighbour's hydrogen count, so SMARTS primitives such as `D`,
 /// `X` and `h` see the same graph as in the reference implementation. Atom
 /// ids in matches and highlight mappings index [`Molecule::smiles`].
+///
+/// Preparation also converts the molecule to its canonical tautomer unless
+/// [`TautomerNormalisation::Off`] is chosen. Tautomerisation moves hydrogens
+/// and bond orders only, so heavy atoms keep their ids, and Coverage is
+/// computed on the normalised molecule.
 #[derive(Debug, Clone)]
 pub struct Molecule {
     target: PreparedTarget,
 }
 
 impl Molecule {
-    /// Prepares a parsed molecule. Stereochemistry is dropped when explicit
-    /// hydrogens are folded; substructure keys do not use it.
+    /// Prepares a parsed molecule with tautomer normalisation. Stereochemistry
+    /// is dropped when explicit hydrogens are folded or a tautomer shift is
+    /// applied; substructure keys do not use it.
     #[must_use]
     pub fn new(smiles: Smiles) -> Self {
-        let removable: Vec<bool> = (0..smiles.nodes().len())
-            .map(|atom| is_removable_hydrogen(&smiles, atom))
-            .collect();
-        let smiles = if removable.contains(&true) {
-            fold_hydrogens(&smiles, &removable)
-                .parse()
-                .expect("hydrogen-folded SMILES written from a valid graph parses")
-        } else {
-            smiles
+        Self::with_normalisation(smiles, TautomerNormalisation::default())
+    }
+
+    /// Prepares a parsed molecule, normalising its tautomer as `normalisation` says.
+    #[must_use]
+    pub fn with_normalisation(smiles: Smiles, normalisation: TautomerNormalisation) -> Self {
+        let smiles = fold_hydrogens(smiles);
+        let smiles = match normalisation {
+            TautomerNormalisation::Canonical => tautomer::canonical(smiles),
+            TautomerNormalisation::Off => smiles,
         };
         Self {
             target: PreparedTarget::new(smiles),
         }
+    }
+
+    /// Parses and prepares a SMILES string, normalising its tautomer as
+    /// `normalisation` says.
+    ///
+    /// # Errors
+    /// [`Error::InvalidSmiles`] when smiles-rs rejects `smiles`.
+    pub fn parse(smiles: &str, normalisation: TautomerNormalisation) -> Result<Self, Error> {
+        Ok(Self::with_normalisation(smiles.parse()?, normalisation))
     }
 
     /// The molecular graph that atom ids refer to.
@@ -78,11 +107,6 @@ impl From<Smiles> for Molecule {
     }
 }
 
-fn other_end(edge: BondEdge, atom: usize) -> usize {
-    let [a, b] = edge.endpoints();
-    if a == atom { b } else { a }
-}
-
 fn is_removable_hydrogen(smiles: &Smiles, atom_id: usize) -> bool {
     let atom = &smiles.nodes()[atom_id];
     atom.element() == Some(Element::H)
@@ -94,101 +118,25 @@ fn is_removable_hydrogen(smiles: &Smiles, atom_id: usize) -> bool {
             .all(|edge| smiles.nodes()[other_end(edge, atom_id)].element() != Some(Element::H))
 }
 
-/// Writes `smiles` without the `removable` hydrogens, in the original atom
-/// order. Bonds between consecutive kept atoms are chained; all others become
-/// ring closures, which SMILES permits across `.`.
-fn fold_hydrogens(smiles: &Smiles, removable: &[bool]) -> String {
+/// Folds the hydrogens RDKit's `RemoveHs` removes into their neighbours.
+fn fold_hydrogens(smiles: Smiles) -> Smiles {
     let atom_count = smiles.nodes().len();
-    let mut new_id = vec![usize::MAX; atom_count];
-    let mut folded = vec![0u8; atom_count];
-    let mut kept = Vec::with_capacity(atom_count);
+    let mut rewrite = Rewrite::new(atom_count);
     for atom in 0..atom_count {
-        if removable[atom] {
+        if is_removable_hydrogen(&smiles, atom) {
             let edge = smiles
                 .edges_for_node(atom)
                 .next()
                 .expect("removable H has one bond");
-            folded[other_end(edge, atom)] += 1;
-        } else {
-            new_id[atom] = kept.len();
-            kept.push(atom);
+            rewrite.removed[atom] = true;
+            rewrite.hydrogen_delta[other_end(edge, atom)] += 1;
         }
     }
-
-    let mut out = String::new();
-    let mut ring_of_bond = HashMap::new();
-    let mut free_rings: Vec<u32> = Vec::new();
-    let mut next_ring = 1;
-    let mut freed = Vec::new();
-    for (index, &atom) in kept.iter().enumerate() {
-        let previous = index.checked_sub(1).map(|i| kept[i]);
-        match previous.and_then(|p| smiles.edge_for_node_pair((p, atom))) {
-            Some(edge) => write!(out, "{}", descriptor(edge)).unwrap(),
-            None if index > 0 => out.push('.'),
-            None => {}
-        }
-        write_atom(&mut out, smiles, atom, folded[atom]);
-
-        for edge in smiles.edges_for_node(atom) {
-            let other = other_end(edge, atom);
-            if removable[other] || Some(other) == previous || kept.get(index + 1) == Some(&other) {
-                continue;
-            }
-            let key = (atom.min(other), atom.max(other));
-            if new_id[other] < index {
-                let ring = ring_of_bond
-                    .remove(&key)
-                    .expect("ring closure opened earlier");
-                write!(out, "%({ring})").unwrap();
-                freed.push(ring);
-            } else {
-                let ring = free_rings.pop().unwrap_or_else(|| {
-                    next_ring += 1;
-                    next_ring - 1
-                });
-                ring_of_bond.insert(key, ring);
-                write!(out, "{}%({ring})", descriptor(edge)).unwrap();
-            }
-        }
-        free_rings.append(&mut freed);
-    }
-    out
-}
-
-fn descriptor(edge: BondEdge) -> BondDescriptor {
-    match edge.bond() {
-        Bond::Up | Bond::Down => BondDescriptor::new(Bond::Single),
-        _ => edge.descriptor(),
-    }
-}
-
-/// Writes one atom with `folded` extra hydrogens, mirroring RDKit's `RemoveHs`:
-/// organic-subset atoms stay unbracketed so the folded hydrogens become
-/// implicit, except aromatic heteroatoms, whose hydrogens must be explicit
-/// (`[nH]`). Bracket atoms add the folded hydrogens to their count; chirality
-/// is dropped because neighbour order changes.
-fn write_atom(out: &mut String, smiles: &Smiles, atom_id: usize, folded: u8) {
-    let atom = &smiles.nodes()[atom_id];
-    let aromatic_heteroatom = atom.aromatic() && atom.element() != Some(Element::C);
-    if atom.is_organic_subset_atom() && (folded == 0 || !aromatic_heteroatom) {
-        write!(out, "{atom}").unwrap();
-        return;
-    }
-    let hydrogens = if atom.is_bracket_atom() {
-        atom.hydrogen_count()
+    if rewrite.removed.contains(&true) {
+        rewrite.apply(&smiles)
     } else {
-        smiles.implicit_hydrogen_count(atom_id)
-    };
-    let mut builder = Atom::builder()
-        .with_symbol(atom.symbol())
-        .with_aromatic(atom.aromatic())
-        .with_hydrogens(hydrogens + folded)
-        .with_charge(atom.charge())
-        .with_class(atom.class());
-    if let Some(isotope) = atom.isotope_mass_number() {
-        builder = builder.with_isotope(isotope);
+        smiles
     }
-    write!(out, "{}", builder.build()).unwrap();
 }
 
 #[cfg(test)]

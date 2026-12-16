@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{Context, bail};
-use biosynfoni_rs::{Molecule, OverlapAllowance, SubstructureSet, Version};
+use biosynfoni_rs::{Molecule, OverlapAllowance, SubstructureSet, TautomerNormalisation, Version};
 use clap::builder::PossibleValuesParser;
 use clap::{Parser, ValueEnum};
 
@@ -100,6 +100,11 @@ struct Args {
     #[arg(short = 'V', long = "verbose")]
     verbose: bool,
 
+    /// Keep each molecule's tautomer as written instead of converting it to its
+    /// canonical tautomer (reproduces the reference implementation).
+    #[arg(long = "no-tautomer-normalisation")]
+    no_tautomer_normalisation: bool,
+
     /// Table input: name of the SMILES column.
     #[arg(long = "smiles-column", default_value = table::DEFAULT_SMILES_COLUMN)]
     smiles_column: String,
@@ -146,6 +151,7 @@ struct Settings {
     /// Default-name tag of the `overlap`: `""`, `"_partialblock"` or `"_block"`.
     overlap_tag: &'static str,
     coverage: bool,
+    normalisation: TautomerNormalisation,
     /// Print Fingerprints to stdout instead of saving them.
     nosave: bool,
     verbose: bool,
@@ -211,6 +217,11 @@ impl Settings {
             overlap,
             overlap_tag,
             coverage: args.coverage,
+            normalisation: if args.no_tautomer_normalisation {
+                TautomerNormalisation::Off
+            } else {
+                TautomerNormalisation::Canonical
+            },
             nosave,
             verbose,
         })
@@ -341,6 +352,7 @@ fn run_positional(input: &[String], output: &str, settings: &Settings) -> anyhow
         version,
         overlap,
         coverage: with_coverage,
+        normalisation,
         nosave,
         verbose,
         ..
@@ -354,7 +366,7 @@ fn run_positional(input: &[String], output: &str, settings: &Settings) -> anyhow
     let mut coverages = Vec::new();
     let mut failed = 0;
     for (index, smiles) in input.iter().enumerate() {
-        let Ok(molecule) = smiles.parse::<Molecule>() else {
+        let Ok(molecule) = Molecule::parse(smiles, normalisation) else {
             eprintln!("invalid SMILES at {index}: {smiles}");
             failed += 1;
             fingerprints.push(None);

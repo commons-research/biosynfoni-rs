@@ -491,3 +491,40 @@ fn csv_repr_on_a_foreign_suffix_reads_commas_and_names_the_output_csv() {
         format!("id,smiles,{KEY_IDS}\n1,C1CCCCC1,{CYCLOHEXANE_COUNTS}\n")
     );
 }
+
+/// The `o_hydroxyl_1` count of a printed fingerprint row.
+fn hydroxyl_count(output: &Output) -> usize {
+    assert!(output.status.success());
+    String::from_utf8(output.stdout.clone())
+        .unwrap()
+        .trim()
+        .split(',')
+        .nth(30)
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn imidic_acid_is_normalised_to_the_amide_unless_the_flag_disables_it() {
+    let dir = scratch_dir("tautomers");
+    assert_eq!(hydroxyl_count(&biosynfoni(&dir, &["CC(=N)O"])), 0);
+    let kept = biosynfoni(&dir, &["--no-tautomer-normalisation", "CC(=N)O"]);
+    assert_eq!(hydroxyl_count(&kept), 1);
+}
+
+#[test]
+fn table_rows_are_normalised_unless_the_flag_disables_it() {
+    let dir = scratch_dir("tautomers-table");
+    fs::write(dir.join("in.csv"), "smiles\nCC(=N)O\n").unwrap();
+    for (flag, want) in [(None, "0"), (Some("--no-tautomer-normalisation"), "1")] {
+        let mut args = vec!["-o", "out.csv", "in.csv"];
+        args.extend(flag);
+        assert!(biosynfoni(&dir, &args).status.success());
+        let out = fs::read_to_string(dir.join("out.csv")).unwrap();
+        let header: Vec<_> = out.lines().next().unwrap().split(',').collect();
+        let row: Vec<_> = out.lines().nth(1).unwrap().split(',').collect();
+        let position = header.iter().position(|h| *h == "o_hydroxyl_1").unwrap();
+        assert_eq!(row[position], want);
+    }
+}

@@ -2,11 +2,14 @@
 
 mod rdkit_reference;
 
-use biosynfoni_rs::{Molecule, OverlapAllowance, SubstructureKey, SubstructureSet};
+use biosynfoni_rs::{
+    Molecule, OverlapAllowance, SubstructureKey, SubstructureSet, TautomerNormalisation,
+};
 use rdkit_reference::CASES;
 
+/// The reference implementation keeps the tautomer as written.
 fn target(smiles: &str) -> Molecule {
-    smiles.parse().unwrap_or_else(|e| panic!("{smiles}: {e}"))
+    Molecule::parse(smiles, TautomerNormalisation::Off).unwrap_or_else(|e| panic!("{smiles}: {e}"))
 }
 
 fn diff(
