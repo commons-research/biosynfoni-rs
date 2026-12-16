@@ -393,3 +393,16 @@ fn csv_single_thread_output_matches_default_threads() {
         fs::read(dir.join("default.csv")).unwrap()
     );
 }
+
+#[test]
+fn csv_nosave_stdout_carries_only_the_table_and_stderr_is_silent() {
+    let dir = scratch_dir("csv-print-quiet");
+    fs::write(dir.join("in.csv"), "id,smiles\n1,C1CCCCC1\n").unwrap();
+    let out = biosynfoni(&dir, &["-p", "in.csv"]);
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("id,smiles,{KEY_IDS}\n1,C1CCCCC1,{CYCLOHEXANE_COUNTS}\n")
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+}
