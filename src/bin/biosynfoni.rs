@@ -26,7 +26,7 @@ enum Repr {
 impl Repr {
     /// Python's input type induction from the first input.
     fn induce(first: &str) -> Self {
-        if first.ends_with(".csv") {
+        if first.ends_with(".csv") || first.ends_with(".tsv") {
             Self::Csv
         } else if first.ends_with(".sdf") {
             Self::Sdf
@@ -96,6 +96,10 @@ struct Args {
     /// Print progress messages to stderr (default when saving).
     #[arg(short = 'V', long = "verbose")]
     verbose: bool,
+
+    /// Table input: name of the SMILES column.
+    #[arg(long = "smiles-column", default_value = table::DEFAULT_SMILES_COLUMN)]
+    smiles_column: String,
 
     /// Save even for a single molecule.
     #[arg(short = 's', long = "save")]
@@ -229,9 +233,6 @@ fn run_table(args: &Args) -> anyhow::Result<()> {
     };
     // A table is always saved: resolve as for several molecules.
     let settings = Settings::resolve(args, 2)?;
-    if settings.nosave {
-        bail!("printing a table to stdout (-p) is not supported yet");
-    }
     if settings.coverage {
         bail!("a coverage column (-c) is not supported yet");
     }
@@ -244,16 +245,41 @@ fn run_table(args: &Args) -> anyhow::Result<()> {
         Some(dot) => file_name.split_at(dot),
         None => (file_name, ""),
     };
-    let output = settings.output_name(args.output.as_deref(), stem, suffix);
+    let input_delimiter = delimiter_of(suffix).unwrap_or(b',');
+    let (output, output_delimiter) = match (&args.output, settings.nosave) {
+        (_, true) => (None, input_delimiter),
+        (Some(name), false) => {
+            let delimiter = std::path::Path::new(name)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .and_then(|extension| delimiter_of(&format!(".{extension}")))
+                .with_context(|| format!("output `{name}` must end in .csv or .tsv"))?;
+            (Some(name.clone()), delimiter)
+        }
+        (None, false) => (
+            Some(settings.output_name(None, stem, suffix)),
+            input_delimiter,
+        ),
+    };
     table::run(
         &table::Table {
             input,
-            output: &output,
-            delimiter: b',',
-            smiles_column: table::DEFAULT_SMILES_COLUMN,
+            output: output.as_deref(),
+            input_delimiter,
+            output_delimiter,
+            smiles_column: &args.smiles_column,
         },
         &settings,
     )
+}
+
+/// Field delimiter of a `.csv` or `.tsv` suffix.
+fn delimiter_of(suffix: &str) -> Option<u8> {
+    match suffix {
+        ".csv" => Some(b','),
+        ".tsv" => Some(b'\t'),
+        _ => None,
+    }
 }
 
 /// Appends `<row index>\t<SMILES>` to `biosynfoni.err`.
