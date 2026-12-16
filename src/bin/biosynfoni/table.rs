@@ -34,10 +34,7 @@ pub struct Table<'a> {
 /// `settings.version` appended to every row, in input order.
 pub fn run(table: &Table<'_>, settings: &Settings) -> anyhow::Result<()> {
     let set = SubstructureSet::for_version(settings.version)?;
-    let mut reader = ReaderBuilder::new()
-        .delimiter(table.input_delimiter)
-        .from_path(table.input)
-        .with_context(|| format!("opening {}", table.input))?;
+    let mut reader = open_reader(table)?;
     let headers = reader
         .headers()
         .with_context(|| format!("reading the header of {}", table.input))?
@@ -101,6 +98,11 @@ pub fn run(table: &Table<'_>, settings: &Settings) -> anyhow::Result<()> {
     } else {
         ProgressBar::hidden()
     };
+    let run = Run {
+        set: &set,
+        smiles_index,
+        settings,
+    };
     let mut records = reader.into_records();
     let mut chunk: Vec<StringRecord> = Vec::with_capacity(CHUNK_ROWS);
     let mut done = 0;
@@ -112,7 +114,7 @@ pub fn run(table: &Table<'_>, settings: &Settings) -> anyhow::Result<()> {
         if chunk.is_empty() {
             break;
         }
-        write_chunk(&mut writer, &set, &chunk, smiles_index, done, settings)?;
+        write_chunk(&mut writer, &run, &chunk, done)?;
         done += chunk.len();
         progress.set_position(done as u64);
     }
@@ -126,18 +128,32 @@ pub fn run(table: &Table<'_>, settings: &Settings) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What stays fixed while a table's chunks are fingerprinted.
+struct Run<'a> {
+    set: &'a SubstructureSet,
+    smiles_index: usize,
+    settings: &'a Settings,
+}
+
 /// Fingerprints `chunk` (rows `first_row..`) and writes each row with its counts.
 fn write_chunk<W: Write>(
     writer: &mut csv::Writer<W>,
-    set: &SubstructureSet,
+    run: &Run<'_>,
     chunk: &[StringRecord],
-    smiles_index: usize,
     first_row: usize,
-    settings: &Settings,
 ) -> anyhow::Result<()> {
+    let Run {
+        set,
+        smiles_index,
+        settings,
+    } = *run;
     let smiles: Vec<&str> = chunk
         .iter()
-        .map(|record| record.get(smiles_index).unwrap_or_default())
+        .map(|record| {
+            record
+                .get(smiles_index)
+                .expect("the csv reader rejects rows shorter than the header")
+        })
         .collect();
     let results: Vec<_> = if settings.coverage {
         set.fingerprints_with_coverage(&smiles, settings.overlap)
@@ -174,13 +190,18 @@ fn write_chunk<W: Write>(
     Ok(())
 }
 
+/// Opens `table.input` with its delimiter.
+fn open_reader(table: &Table<'_>) -> anyhow::Result<csv::Reader<File>> {
+    ReaderBuilder::new()
+        .delimiter(table.input_delimiter)
+        .from_path(table.input)
+        .with_context(|| format!("opening {}", table.input))
+}
+
 /// Counts the data rows of `table.input` with the csv reader, so quoted
 /// newlines count once.
 fn count_rows(table: &Table<'_>) -> anyhow::Result<u64> {
-    let mut reader = ReaderBuilder::new()
-        .delimiter(table.input_delimiter)
-        .from_path(table.input)
-        .with_context(|| format!("opening {}", table.input))?;
+    let mut reader = open_reader(table)?;
     let mut record = csv::ByteRecord::new();
     let mut rows = 0;
     while reader
