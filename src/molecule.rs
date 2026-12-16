@@ -128,11 +128,11 @@ fn fold_hydrogens(smiles: Smiles) -> Smiles {
                 .edges_for_node(atom)
                 .next()
                 .expect("removable H has one bond");
-            rewrite.removed[atom] = true;
-            rewrite.hydrogen_delta[other_end(edge, atom)] += 1;
+            rewrite.remove_atom(atom);
+            rewrite.add_hydrogens(other_end(edge, atom), 1);
         }
     }
-    if rewrite.removed.contains(&true) {
+    if rewrite.removes_atoms() {
         rewrite.apply(&smiles)
     } else {
         smiles

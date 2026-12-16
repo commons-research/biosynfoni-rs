@@ -35,9 +35,11 @@ struct Conflict<'a> {
 /// Why a group keeps more than one Fingerprint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
-    /// Same formula and charged atoms: a tautomer conflict.
+    /// Members with the same formula and charged atoms have different Fingerprints: a
+    /// tautomer conflict.
     Tautomer,
-    /// The members differ in formula, net charge or where the charges sit: not tautomerism.
+    /// Only members that differ in formula, net charge or where the charges sit have
+    /// different Fingerprints: not tautomerism.
     ChargeOrFormula,
 }
 
@@ -144,20 +146,32 @@ fn hash(value: &(impl Hash + ?Sized)) -> u64 {
     hasher.finish()
 }
 
-/// A group is a tautomer conflict when its members have one formula and the same
-/// charged atoms: then only hydrogens and bond orders move between them. Members
-/// that differ in formula or net charge (protonation states), or whose charges sit
-/// on different atoms (a proton and its charge hopping between sites), are not
-/// tautomers: charge standardisation is outside tautomer normalisation.
-fn classify(members: &[(&Member, Vec<usize>)]) -> Kind {
-    let same = |a: &Member, b: &Member| {
-        a.formula == b.formula && charged_atoms(&a.smiles) == charged_atoms(&b.smiles)
-    };
-    if members.windows(2).all(|pair| same(pair[0].0, pair[1].0)) {
-        Kind::Tautomer
-    } else {
-        Kind::ChargeOrFormula
+/// The members of a group that are tautomers of each other, grouped by what tautomers
+/// share: one formula and the same charged atoms, so that only hydrogens and bond orders
+/// move between them. Members that differ in formula or net charge (protonation states),
+/// or whose charges sit on different atoms (a proton and its charge hopping between
+/// sites), are not tautomers: charge standardisation is outside tautomer normalisation.
+///
+/// Returns the classes whose members have different Fingerprints, each a tautomer
+/// conflict, whatever else the group holds.
+fn tautomer_conflicts<'a>(
+    members: &[(&'a Member, Vec<usize>)],
+) -> Vec<Vec<(&'a Member, Vec<usize>)>> {
+    let mut classes: BTreeMap<_, Vec<(&Member, Vec<usize>)>> = BTreeMap::new();
+    for (member, fingerprint) in members {
+        classes
+            .entry((&member.formula, charged_atoms(&member.smiles)))
+            .or_default()
+            .push((member, fingerprint.clone()));
     }
+    classes
+        .into_values()
+        .filter(|class| {
+            class
+                .iter()
+                .any(|(_, fingerprint)| *fingerprint != class[0].1)
+        })
+        .collect()
 }
 
 #[test]
@@ -189,11 +203,22 @@ fn lotus_groups_have_no_tautomer_conflict_with_normalisation_on() {
         }
         let distinct: BTreeSet<_> = parsed.iter().map(|(_, fingerprint)| fingerprint).collect();
         if distinct.len() > 1 {
-            let kind = classify(&parsed);
-            conflicts.entry(kind).or_default().push(Conflict {
-                block,
-                members: parsed,
-            });
+            let tautomers = tautomer_conflicts(&parsed);
+            if tautomers.is_empty() {
+                conflicts
+                    .entry(Kind::ChargeOrFormula)
+                    .or_default()
+                    .push(Conflict {
+                        block,
+                        members: parsed,
+                    });
+            }
+            for class in tautomers {
+                conflicts.entry(Kind::Tautomer).or_default().push(Conflict {
+                    block,
+                    members: class,
+                });
+            }
         }
     }
 
@@ -223,4 +248,34 @@ fn lotus_groups_have_no_tautomer_conflict_with_normalisation_on() {
         "tautomer conflicts remain, see the list above"
     );
     assert!(unparsed.is_empty(), "SMILES that do not parse, see above");
+}
+
+fn member(inchikey: &str, smiles: &str, formula: &str) -> Member {
+    Member {
+        inchikey: inchikey.to_owned(),
+        smiles: smiles.to_owned(),
+        formula: formula.to_owned(),
+    }
+}
+
+#[test]
+fn a_protonated_member_does_not_hide_a_tautomer_conflict_in_its_group() {
+    let amide = member("A", "CC(N)=O", "C2H5NO");
+    let imidic = member("B", "CC(=N)O", "C2H5NO");
+    let cation = member("C", "CC(=O)[NH3+]", "C2H6NO+");
+    // Two tautomers whose Fingerprints differ, next to a cation whose Fingerprint differs too.
+    let group = [(&amide, vec![1]), (&imidic, vec![2]), (&cation, vec![3])];
+    let conflicts = tautomer_conflicts(&group);
+    assert_eq!(conflicts.len(), 1);
+    let keys: Vec<_> = conflicts[0]
+        .iter()
+        .map(|(m, _)| m.inchikey.as_str())
+        .collect();
+    assert_eq!(keys, ["A", "B"]);
+    // Protonation states with different Fingerprints are not a tautomer conflict.
+    assert!(tautomer_conflicts(&[(&amide, vec![1]), (&cation, vec![3])]).is_empty());
+    // Tautomers with one Fingerprint are none either.
+    assert!(
+        tautomer_conflicts(&[(&amide, vec![1]), (&imidic, vec![1]), (&cation, vec![3])]).is_empty()
+    );
 }

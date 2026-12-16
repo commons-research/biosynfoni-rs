@@ -15,7 +15,7 @@
 - `TautomerNormalisation::{Canonical, Off}`: `Off` keeps the tautomer as written, reproducing the reference implementation.
 - `Molecule::with_normalisation` and `Molecule::parse` choose the mode per molecule.
 - CLI flag `--no-tautomer-normalisation` (positional SMILES and tables).
-- Enumeration is bounded at 1,000 tautomers and 1,000 transforms per region of mobile hydrogens; a capped search returns the best tautomer found so far, improved by a beam search over single shifts (64 states wide), deterministically. The search runs in two stages, the heteroatom 1,3 shift (amide and imidic acid) first and every rule after it, so that the forms of a molecule that differ by that shift (a peptide written as imidic acids or as amides) start the second stage from one tautomer and end in one.
+- Enumeration is bounded at 1,000 tautomers and 1,000 transforms per region of mobile hydrogens; a capped search returns the best tautomer found so far, improved by a beam search over single shifts (64 states wide) that stops when no state enters the beam or after 100,000 shifts per region, deterministically. The search runs in two stages, the heteroatom 1,3 shift (amide and imidic acid) first and every rule after it, so that the forms of a molecule that differ by that shift (a peptide written as imidic acids or as amides) start the second stage from one tautomer and end in one.
 
 ### Known limitations
 
