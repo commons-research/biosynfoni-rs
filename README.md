@@ -113,5 +113,12 @@ biosynfoni -l -a -c -v regular_1008 -o fps "CC(=O)CC=O" "C1CCCCC1"
 biosynfoni -r smiles "[Na+].[Cl-]"
 ```
 
-Run `biosynfoni --help` for all options. Only SMILES input is supported (no SDF or InChI).
+A CSV table with a header and a `smiles` column is read when the path ends in `.csv` (or with `-r csv`). The output is the same table with one count column per Substructure key of the Version appended, named by key id, in the same row order. Rows whose SMILES fails to parse keep their fields with empty count cells and are logged to `biosynfoni.err`. The output goes to `-o` or to a dated default name such as `1216_molecules_full_1103.csv`:
+
+```sh
+biosynfoni molecules.csv
+biosynfoni -v regular_1008 -l -o fps.csv molecules.csv
+```
+
+Run `biosynfoni --help` for all options. SMILES and CSV table input are supported (no SDF or InChI).
 Wildcard atoms (`*`) are rejected.

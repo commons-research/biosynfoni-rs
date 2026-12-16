@@ -1,6 +1,10 @@
 //! Command-line interface mirroring the Python `biosynfoni` entry point.
 //!
-//! Only SMILES input is supported; `--repr sdf` and `--repr inchi` are rejected.
+//! SMILES strings and CSV tables are supported; `--repr sdf` and `--repr inchi`
+//! are rejected.
+
+#[path = "biosynfoni/table.rs"]
+mod table;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -16,12 +20,15 @@ enum Repr {
     Sdf,
     Smiles,
     Inchi,
+    Csv,
 }
 
 impl Repr {
     /// Python's input type induction from the first input.
     fn induce(first: &str) -> Self {
-        if first.ends_with(".sdf") {
+        if first.ends_with(".csv") {
+            Self::Csv
+        } else if first.ends_with(".sdf") {
             Self::Sdf
         } else if first.starts_with("InChI=") {
             Self::Inchi
@@ -37,6 +44,7 @@ impl Repr {
             Self::Sdf => "sdf",
             Self::Smiles => "smiles",
             Self::Inchi => "inchi",
+            Self::Csv => "csv",
         }
     }
 }
@@ -49,7 +57,7 @@ fn version_names() -> Vec<&'static str> {
 #[derive(Debug, Parser)]
 #[command(name = "biosynfoni", version = None)]
 struct Args {
-    /// Molecule representation(s) to fingerprint: SMILES string(s).
+    /// Molecule representation(s) to fingerprint: SMILES string(s) or one CSV table path.
     #[arg(required = true, value_name = "input: molecule(s)")]
     input: Vec<String>,
 
@@ -198,15 +206,64 @@ impl Settings {
 
 fn run(args: Args) -> anyhow::Result<()> {
     let repr = args.repr.unwrap_or_else(|| Repr::induce(&args.input[0]));
-    if repr != Repr::Smiles {
-        bail!(
-            "{} input is not supported, only SMILES (pass `-r smiles` for SMILES containing '.')",
+    match repr {
+        Repr::Smiles => {}
+        Repr::Csv => return run_table(&args),
+        Repr::Sdf | Repr::Inchi => bail!(
+            "{} input is not supported, only SMILES and CSV tables (pass `-r smiles` for SMILES containing '.')",
             repr.name()
-        );
+        ),
     }
     let settings = Settings::resolve(&args, args.input.len())?;
     let output = settings.output_name(args.output.as_deref(), &format!("{}s", repr.name()), ".bsf");
     run_positional(&args.input, &output, &settings)
+}
+
+/// The table pipeline: `args.input[0]` is written with Substructure key counts.
+fn run_table(args: &Args) -> anyhow::Result<()> {
+    let [input] = args.input.as_slice() else {
+        bail!(
+            "table input takes exactly one path, got {}",
+            args.input.len()
+        );
+    };
+    // A table is always saved: resolve as for several molecules.
+    let settings = Settings::resolve(args, 2)?;
+    if settings.nosave {
+        bail!("printing a table to stdout (-p) is not supported yet");
+    }
+    if settings.coverage {
+        bail!("a coverage column (-c) is not supported yet");
+    }
+    let path = std::path::Path::new(input);
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(input);
+    let (stem, suffix) = match file_name.find('.') {
+        Some(dot) => file_name.split_at(dot),
+        None => (file_name, ""),
+    };
+    let output = settings.output_name(args.output.as_deref(), stem, suffix);
+    table::run(
+        &table::Table {
+            input,
+            output: &output,
+            delimiter: b',',
+            smiles_column: table::DEFAULT_SMILES_COLUMN,
+        },
+        &settings,
+    )
+}
+
+/// Appends `<row index>\t<SMILES>` to `biosynfoni.err`.
+fn log_invalid_smiles(index: usize, smiles: &str) -> anyhow::Result<()> {
+    let mut errors = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("biosynfoni.err")
+        .context("opening biosynfoni.err")?;
+    writeln!(errors, "{index}\t{smiles}").context("writing biosynfoni.err")
 }
 
 /// The positional SMILES pipeline: Fingerprints for `input`, printed or saved
@@ -229,12 +286,7 @@ fn run_positional(input: &[String], output: &str, settings: &Settings) -> anyhow
     let mut coverages = Vec::new();
     for (index, smiles) in input.iter().enumerate() {
         let Ok(molecule) = smiles.parse::<Molecule>() else {
-            let mut errors = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("biosynfoni.err")
-                .context("opening biosynfoni.err")?;
-            writeln!(errors, "{index}\t{smiles}").context("writing biosynfoni.err")?;
+            log_invalid_smiles(index, smiles)?;
             fingerprints.push(None);
             coverages.push(None);
             continue;

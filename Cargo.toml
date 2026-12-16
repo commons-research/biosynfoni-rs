@@ -12,10 +12,11 @@ rayon = "1"
 anyhow = { version = "1", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
+csv = { version = "1", optional = true }
 
 [features]
 default = ["cli"]
-cli = ["dep:anyhow", "dep:chrono", "dep:clap"]
+cli = ["dep:anyhow", "dep:chrono", "dep:clap", "dep:csv"]
 
 [[bin]]
 name = "biosynfoni"
