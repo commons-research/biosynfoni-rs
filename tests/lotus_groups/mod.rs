@@ -162,11 +162,13 @@ pub const GROUPS: &[Group] = &[
     },
 ];
 
-/// Fingerprint (sparse) of the all-amide canonical tautomer of a group: the
-/// reference Fingerprint (normalisation off) of RDKit's canonical tautomer
-/// restricted to the amide/imidic acid transform. For `NVSQQGJQHRAZND` RDKit
-/// converges only from the amide member (its 1,000-tautomer cap stops the
-/// imidic acid member short), so this is the amide member's.
+/// Fingerprint (sparse) of the canonical tautomer of a group: the reference
+/// Fingerprint (normalisation off) of RDKit's canonical tautomer restricted to
+/// the non-aromatic transforms (amide/imidic acid, keto/enol, imine/enamine;
+/// the groups have no other site). For `NVSQQGJQHRAZND` RDKit converges only
+/// from the amide member (its 1,000-tautomer cap stops the imidic acid member
+/// short), so this is the amide member's. Its dehydroamino acids are
+/// N-acylimines in the canonical tautomer (the `special imine f` transform).
 pub fn normalised(group: &str) -> &'static [(usize, usize)] {
     match group {
         "DLESJQYHVXNXOP" => &[
@@ -200,9 +202,9 @@ pub fn normalised(group: &str) -> &'static [(usize, usize)] {
             (12, 1),
             (16, 8),
             (17, 30),
-            (18, 30),
+            (18, 31),
             (19, 76),
-            (20, 24),
+            (20, 25),
             (27, 1),
             (30, 3),
         ],
