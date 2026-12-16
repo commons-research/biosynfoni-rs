@@ -127,9 +127,37 @@ Since 0.4 every molecule is converted to its canonical tautomer before detection
 
 The tautomer is chosen as RDKit's `TautomerEnumerator` does: enumerate tautomers with the transform rules, score them (aromatic rings, C=O and other carbonyl-like groups, penalties for unusual forms), and keep the highest score, breaking ties by canonical SMILES. The rules include the 1,3 shift of RDKit's `1,3 heteroatom H shift` (amide and imidic acid, thioamide, lactam and lactim, amidine, azole NH), RDKit's keto/enol and imine/enamine 1,3 transforms, and its 1,5 to 1,11 shifts through conjugated systems (enol-imine and keto-enamine, hydroxypyridine and pyridone, hydroxypurine, phenol and its keto forms). Rules match a Kekulé structure of aromatic rings and aromaticity is perceived again after every shift, so aromatic SMARTS keys see the canonical tautomer. Charge and protonation states are not tautomers and are left as written. Heavy atoms keep their ids: normalisation moves hydrogens and bond orders only, atom ids in matches and highlight mappings index the prepared `Molecule`, and Coverage is computed on it. Stereochemistry is dropped, as it already is when explicit hydrogens are folded.
 
-Enumeration is bounded at 1,000 tautomers and 1,000 transforms. A molecule is split into independent regions of atoms that exchange hydrogens, and each region is enumerated and scored on its own with those caps, so a peptide with dozens of imidic acid groups converges to its all-amide form wherever its SMILES starts. When a cap is hit the best tautomer found so far is kept and improved by single shifts that raise its score, deterministically. Molecules without a mobile-hydrogen site skip the search.
+Enumeration is bounded at 1,000 tautomers and 1,000 transforms. A molecule is split into independent regions of atoms that exchange hydrogens, and each region is enumerated and scored on its own with those caps, so a peptide with dozens of imidic acid groups converges to its all-amide form wherever its SMILES starts. The search runs in two stages: first only the heteroatom 1,3 shift (amide and imidic acid), so that a peptide written as imidic acids and as amides reaches the same tautomer before the other rules are applied, then every rule. When a cap is hit the best tautomers found so far are improved by a beam search over single shifts (64 states wide) until none enters the beam, deterministically. Molecules without a mobile-hydrogen site skip the search.
 
 To reproduce the reference implementation, use `TautomerNormalisation::Off` in the library (`Molecule::parse`, `Molecule::with_normalisation`, and the batch functions) or `--no-tautomer-normalisation` on the command line.
+
+### LOTUS check and throughput
+
+With the LOTUS 260413 frozen metadata table (`260413_frozen_metadata.csv`, not in the repository) two ignored checks measure what normalisation does on real data. Both read the table from `BIOSYNFONI_LOTUS_CSV`.
+
+```sh
+export BIOSYNFONI_LOTUS_CSV=260413_frozen_metadata.csv
+
+# Fingerprints every member of every 2D-connectivity group (InChIKey first block) with
+# normalisation on, lists the groups that still hold different Fingerprints with their SMILES,
+# and fails if one is a tautomer conflict. Takes about 4 minutes.
+cargo test --release --test lotus -- --ignored --nocapture
+
+# Fingerprints 100,000 evenly spaced `structure_smiles_2D` values with normalisation off and on,
+# on every thread and on one thread (BIOSYNFONI_BENCH_MOLECULES changes the count).
+cargo bench --bench normalisation
+```
+
+Of the 151,885 groups, 46,901 hold more than one structure. With normalisation off 91 of them (the table's `structure_smiles`, backslashes unescaped) have members with different Fingerprints, 56 of them tautomers of one molecule. With it on no group has a tautomer conflict. 36 groups keep different Fingerprints because their members are different charge or protonation states, a proton hopping between charged sites, or a valence form (`KFZWEFIJHQUPCM`), none of which is a tautomer; the test prints each of them with its SMILES and Fingerprints, to seed follow-up rules.
+
+Fingerprinting 100,000 LOTUS molecules (Apple M2, 8 threads, parsing included, `cargo bench`):
+
+| | normalisation off | normalisation on |
+| --- | --- | --- |
+| 8 threads | 26 s (261 µs/molecule) | 89 s (885 µs/molecule) |
+| 1 thread | 118 s (1.18 ms/molecule) | 382 s (3.8 ms/molecule) |
+
+Fingerprinting with normalisation on takes about 3.3 times as long as with it off, so a million molecules take about 15 minutes on eight threads. Most molecules are cheap (on 5,000 of them the median was 0.4 ms of normalisation on one thread, the 99th percentile 35 ms, the maximum 0.5 s); the cost is in the few percent of molecules whose region of mobile hydrogens is large, polyphenols with fused aromatic systems and peptide macrocycles, which reach the enumeration caps: the slowest 1% took 42% of the time and the slowest 5% 69%. Molecules without a mobile-hydrogen site skip the search.
 
 ## CLI usage
 
