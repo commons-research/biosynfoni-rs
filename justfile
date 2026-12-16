@@ -1,5 +1,6 @@
-# All CI gates, in CI order.
+# All CI gates, in CI order. Last line is `ci: ok` only when every gate passed.
 ci: check semver
+    @echo "ci: ok"
 
 # fmt, clippy and tests.
 check:
