@@ -26,14 +26,20 @@
 //! assert!(result.matches_for("nitrogen").is_none());
 //! ```
 //!
+//! Molecules are converted to their canonical tautomer before detection (see
+//! [`TautomerNormalisation`]), so tautomers of one molecule share a Fingerprint;
+//! [`TautomerNormalisation::Off`] keeps the tautomer as written.
+//!
 //! Atom ids in matches and highlight mappings index [`Molecule::smiles`].
 //! SMILES containing wildcard atoms (`*`) are rejected by smiles-rs.
 
 mod error;
 mod fingerprint;
 mod molecule;
+mod rewrite;
 pub mod similarity;
 mod substructures;
+mod tautomer;
 mod version;
 
 pub use error::Error;
@@ -41,7 +47,7 @@ pub use fingerprint::{
     Biosynfoni, HighlightMapping, MAX_MATCHES_PER_SUBSTRUCTURE, Matches, MatchesIter,
     OverlapAllowance, SubstructureKey, SubstructureSet, fingerprint, highlight_mapping,
 };
-pub use molecule::Molecule;
+pub use molecule::{Molecule, TautomerNormalisation};
 pub use smiles_rs::Smiles;
 pub use substructures::{Pathway, Rgb, SUBSTRUCTURES, Substructure};
 pub use version::Version;

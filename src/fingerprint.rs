@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use smarts_rs::{CompiledQuery, QueryMol};
 
 use crate::Error;
-use crate::molecule::Molecule;
+use crate::molecule::{Molecule, TautomerNormalisation};
 use crate::substructures::{Rgb, Substructure};
 use crate::version::Version;
 
@@ -233,15 +233,17 @@ impl SubstructureSet {
     /// Fingerprints of many SMILES strings, computed in parallel with rayon.
     ///
     /// Results are in input order, one per SMILES; a string smiles-rs rejects
-    /// gives [`Error::InvalidSmiles`] at its index. When all overlap is allowed
-    /// the matches are only counted, not materialised.
+    /// gives [`Error::InvalidSmiles`] at its index. Each molecule is prepared
+    /// as `normalisation` says. When all overlap is allowed the matches are
+    /// only counted, not materialised.
     #[must_use]
     pub fn fingerprints<S: AsRef<str> + Sync>(
         &self,
         smiles: &[S],
         overlap: OverlapAllowance,
+        normalisation: TautomerNormalisation,
     ) -> Vec<Result<Vec<usize>, Error>> {
-        Self::par_parse(smiles, |molecule| {
+        Self::par_parse(smiles, normalisation, |molecule| {
             if overlap == OverlapAllowance::ALL {
                 self.fingerprint(molecule)
             } else {
@@ -256,8 +258,9 @@ impl SubstructureSet {
         &self,
         smiles: &[S],
         overlap: OverlapAllowance,
+        normalisation: TautomerNormalisation,
     ) -> Vec<Result<(Vec<usize>, f64), Error>> {
-        Self::par_parse(smiles, |molecule| {
+        Self::par_parse(smiles, normalisation, |molecule| {
             let result = self.biosynfoni(molecule, overlap);
             (result.fingerprint(), result.coverage())
         })
@@ -266,11 +269,12 @@ impl SubstructureSet {
     /// Parses every SMILES in parallel and maps each molecule with `f`, in input order.
     fn par_parse<S: AsRef<str> + Sync, T: Send>(
         smiles: &[S],
+        normalisation: TautomerNormalisation,
         f: impl Fn(&Molecule) -> T + Sync,
     ) -> Vec<Result<T, Error>> {
         smiles
             .par_iter()
-            .map(|smiles| Ok(f(&smiles.as_ref().parse::<Molecule>()?)))
+            .map(|smiles| Ok(f(&Molecule::parse(smiles.as_ref(), normalisation)?)))
             .collect()
     }
 
@@ -316,7 +320,9 @@ impl SubstructureSet {
 }
 
 /// Count fingerprint of a SMILES string with the default version and all
-/// overlap allowed: the setting used for biosynthetic class prediction.
+/// overlap allowed: the setting used for biosynthetic class prediction. The
+/// molecule is converted to its canonical tautomer first, as
+/// [`TautomerNormalisation::Canonical`] does.
 ///
 /// # Errors
 /// [`Error::InvalidSmiles`] when smiles-rs rejects `smiles`.
