@@ -159,6 +159,18 @@ Fingerprinting 100,000 LOTUS molecules (Apple M2, 8 threads, parsing included, `
 
 Fingerprinting with normalisation on takes about 3.3 times as long as with it off, so a million molecules take about 15 minutes on eight threads. Most molecules are cheap (on 5,000 of them the median was 0.4 ms of normalisation on one thread, the 99th percentile 35 ms, the maximum 0.5 s); the cost is in the few percent of molecules whose region of mobile hydrogens is large, polyphenols with fused aromatic systems and peptide macrocycles, which reach the enumeration caps: the slowest 1% took 42% of the time and the slowest 5% 69%. Molecules without a mobile-hydrogen site skip the search.
 
+### RDKit reference
+
+`scripts/rdkit_reference.py` is the RDKit oracle for the tests; `uv` installs RDKit and the Python Biosynfoni package for it.
+
+```sh
+# Regenerate tests/rdkit_reference/mod.rs (add SMILES to add cases; none recomputes the existing ones)
+uv run scripts/rdkit_reference.py parity
+
+# RDKit's canonical tautomer, its score, the input's score and the enumeration status
+uv run scripts/rdkit_reference.py tautomer 'CC(=N)O' 'Oc1ccccn1'
+```
+
 ## CLI usage
 
 ```sh
