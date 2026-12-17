@@ -36,10 +36,8 @@
 mod error;
 mod fingerprint;
 mod molecule;
-mod rewrite;
 pub mod similarity;
 mod substructures;
-mod tautomer;
 mod version;
 
 pub use error::Error;

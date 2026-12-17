@@ -2,13 +2,10 @@
 
 use core::str::FromStr;
 
-use elements_rs::Element;
 use smarts_rs::PreparedTarget;
 use smiles_rs::Smiles;
 
 use crate::Error;
-use crate::rewrite::{Rewrite, other_end};
-use crate::tautomer;
 
 /// Whether molecule preparation converts a molecule to its canonical tautomer.
 ///
@@ -34,19 +31,17 @@ pub enum TautomerNormalisation {
 /// `X` and `h` see the same graph as in the reference implementation. Atom
 /// ids in matches and highlight mappings index [`Molecule::smiles`].
 ///
-/// Preparation also converts the molecule to its canonical tautomer unless
-/// [`TautomerNormalisation::Off`] is chosen. Tautomerisation moves hydrogens
-/// and bond orders only, so heavy atoms keep their ids, and Coverage is
-/// computed on the normalised molecule.
+/// Preparation also converts the molecule to its canonical tautomer with
+/// [`tautome_rs::canonical`] unless [`TautomerNormalisation::Off`] is chosen.
+/// Tautomerisation moves hydrogens and bond orders only, so heavy atoms keep
+/// their ids, and Coverage is computed on the normalised molecule.
 #[derive(Debug, Clone)]
 pub struct Molecule {
     target: PreparedTarget,
 }
 
 impl Molecule {
-    /// Prepares a parsed molecule with tautomer normalisation. Stereochemistry
-    /// is dropped when explicit hydrogens are folded or a tautomer shift is
-    /// applied; substructure keys do not use it.
+    /// Prepares a parsed molecule with tautomer normalisation.
     #[must_use]
     pub fn new(smiles: Smiles) -> Self {
         Self::with_normalisation(smiles, TautomerNormalisation::default())
@@ -55,10 +50,11 @@ impl Molecule {
     /// Prepares a parsed molecule, normalising its tautomer as `normalisation` says.
     #[must_use]
     pub fn with_normalisation(smiles: Smiles, normalisation: TautomerNormalisation) -> Self {
-        let smiles = fold_hydrogens(smiles);
         let smiles = match normalisation {
-            TautomerNormalisation::Canonical => tautomer::canonical(smiles),
-            TautomerNormalisation::Off => smiles,
+            TautomerNormalisation::Canonical => {
+                tautome_rs::canonical(smiles, tautome_rs::HydrogenShifts::All)
+            }
+            TautomerNormalisation::Off => tautome_rs::fold_hydrogens(smiles),
         };
         Self {
             target: PreparedTarget::new(smiles),
@@ -104,38 +100,6 @@ impl FromStr for Molecule {
 impl From<Smiles> for Molecule {
     fn from(smiles: Smiles) -> Self {
         Self::new(smiles)
-    }
-}
-
-fn is_removable_hydrogen(smiles: &Smiles, atom_id: usize) -> bool {
-    let atom = &smiles.nodes()[atom_id];
-    atom.element() == Some(Element::H)
-        && atom.isotope_mass_number().is_none()
-        && atom.charge_value() == 0
-        && smiles.edge_count_for_node(atom_id) == 1
-        && smiles
-            .edges_for_node(atom_id)
-            .all(|edge| smiles.nodes()[other_end(edge, atom_id)].element() != Some(Element::H))
-}
-
-/// Folds the hydrogens RDKit's `RemoveHs` removes into their neighbours.
-fn fold_hydrogens(smiles: Smiles) -> Smiles {
-    let atom_count = smiles.nodes().len();
-    let mut rewrite = Rewrite::new(atom_count);
-    for atom in 0..atom_count {
-        if is_removable_hydrogen(&smiles, atom) {
-            let edge = smiles
-                .edges_for_node(atom)
-                .next()
-                .expect("removable H has one bond");
-            rewrite.remove_atom(atom);
-            rewrite.add_hydrogens(other_end(edge, atom), 1);
-        }
-    }
-    if rewrite.removes_atoms() {
-        rewrite.apply(&smiles)
-    } else {
-        smiles
     }
 }
 

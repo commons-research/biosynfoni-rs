@@ -125,9 +125,7 @@ assert!(result.matches_for("nitrogen").is_none());
 
 Since 0.4 every molecule is converted to its canonical tautomer before detection, so a Fingerprint depends on the molecule and not on where its SMILES writes mobile hydrogens. Without it, one peptide written as an imidic acid and as an amide gives different counts (`o_hydroxyl_1`, `allstnd_aminos`, `nonstnd_aminos`, `o_ether_1`). Fingerprints computed with 0.3 and earlier equal the 0.4 ones only for molecules without mobile hydrogens, or with normalisation off.
 
-The tautomer is chosen as RDKit's `TautomerEnumerator` does: enumerate tautomers with the transform rules, score them (aromatic rings, C=O and other carbonyl-like groups, penalties for unusual forms), and keep the highest score, breaking ties by canonical SMILES. The rules include the 1,3 shift of RDKit's `1,3 heteroatom H shift` (amide and imidic acid, thioamide, lactam and lactim, amidine, azole NH), RDKit's keto/enol and imine/enamine 1,3 transforms, and its 1,5 to 1,11 shifts through conjugated systems (enol-imine and keto-enamine, hydroxypyridine and pyridone, hydroxypurine, phenol and its keto forms). Rules match a Kekulé structure of aromatic rings and aromaticity is perceived again after every shift, so aromatic SMARTS keys see the canonical tautomer. Charge and protonation states are not tautomers and are left as written. Heavy atoms keep their ids: normalisation moves hydrogens and bond orders only, atom ids in matches and highlight mappings index the prepared `Molecule`, and Coverage is computed on it. Stereochemistry is dropped, as it already is when explicit hydrogens are folded.
-
-Enumeration is bounded at 1,000 tautomers and 1,000 transforms. A molecule is split into independent regions of atoms that exchange hydrogens, and each region is enumerated and scored on its own with those caps, so a peptide with dozens of imidic acid groups converges to its all-amide form wherever its SMILES starts. The search runs in two stages: first only the heteroatom 1,3 shift (amide and imidic acid), so that a peptide written as imidic acids and as amides reaches the same tautomer before the other rules are applied, then every rule. When a cap is hit the best tautomers found so far are improved by a beam search over single shifts (64 states wide) until none enters the beam or it has tried 100,000 shifts, deterministically. Molecules without a mobile-hydrogen site skip the search.
+The tautomer is chosen by [tautome-rs](https://github.com/commons-research/tautome-rs), which follows RDKit's `TautomerEnumerator` rules and scoring and documents the rule, its caps and the molecules it is checked on. Charge and protonation states are not tautomers and are left as written. Heavy atoms keep their ids: normalisation moves hydrogens and bond orders only, atom ids in matches and highlight mappings index the prepared `Molecule`, and Coverage is computed on it.
 
 To reproduce the reference implementation, use `TautomerNormalisation::Off` in the library (`Molecule::parse`, `Molecule::with_normalisation`, and the batch functions) or `--no-tautomer-normalisation` on the command line.
 
@@ -150,14 +148,7 @@ cargo bench --bench normalisation
 
 Of the 151,885 groups, 46,901 hold more than one structure. With normalisation off 91 of them (the table's `structure_smiles`, backslashes unescaped) have members with different Fingerprints, 56 of them tautomers of one molecule. With it on no group has a tautomer conflict. 36 groups keep different Fingerprints because their members are different charge or protonation states, a proton hopping between charged sites, or a valence form (`KFZWEFIJHQUPCM`), none of which is a tautomer; the test prints each of them with its SMILES and Fingerprints, to seed follow-up rules.
 
-Fingerprinting 100,000 LOTUS molecules (Apple M2, 8 threads, parsing included, `cargo bench`):
-
-| | normalisation off | normalisation on |
-| --- | --- | --- |
-| 8 threads | 26 s (261 µs/molecule) | 89 s (885 µs/molecule) |
-| 1 thread | 118 s (1.18 ms/molecule) | 382 s (3.8 ms/molecule) |
-
-Fingerprinting with normalisation on takes about 3.3 times as long as with it off, so a million molecules take about 15 minutes on eight threads. Most molecules are cheap (on 5,000 of them the median was 0.4 ms of normalisation on one thread, the 99th percentile 35 ms, the maximum 0.5 s); the cost is in the few percent of molecules whose region of mobile hydrogens is large, polyphenols with fused aromatic systems and peptide macrocycles, which reach the enumeration caps: the slowest 1% took 42% of the time and the slowest 5% 69%. Molecules without a mobile-hydrogen site skip the search.
+The cost of normalisation per structure over LOTUS is measured in the [tautome-rs README](https://github.com/commons-research/tautome-rs#checks).
 
 ### RDKit reference
 
@@ -166,9 +157,6 @@ Fingerprinting with normalisation on takes about 3.3 times as long as with it of
 ```sh
 # Regenerate tests/rdkit_reference/mod.rs (add SMILES to add cases; none recomputes the existing ones)
 uv run scripts/rdkit_reference.py parity
-
-# RDKit's canonical tautomer, its score, the input's score and the enumeration status
-uv run scripts/rdkit_reference.py tautomer 'CC(=N)O' 'Oc1ccccn1'
 ```
 
 ## CLI usage
