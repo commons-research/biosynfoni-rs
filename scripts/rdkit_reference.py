@@ -7,10 +7,6 @@
     uv run scripts/rdkit_reference.py parity [SMILES ...]
         Regenerate tests/rdkit_reference/mod.rs with the Python Biosynfoni
         package. Without SMILES, recomputes the cases already in the file.
-
-    uv run scripts/rdkit_reference.py tautomer SMILES [SMILES ...]
-        Print RDKit's canonical tautomer, its score, the input's score and the
-        enumeration status, tab-separated, one line per SMILES.
 """
 
 import re
@@ -19,7 +15,6 @@ import sys
 from pathlib import Path
 
 from rdkit import Chem, RDLogger
-from rdkit.Chem.MolStandardize import rdMolStandardize
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -77,19 +72,8 @@ def parity(smiles: list[str]) -> None:
     print(f"wrote {len(smiles)} cases to {REFERENCE}")
 
 
-def tautomer(smiles: list[str]) -> None:
-    enumerator = rdMolStandardize.TautomerEnumerator()
-    score = rdMolStandardize.TautomerEnumerator.ScoreTautomer
-    print("input\tcanonical\tcanonical_score\tinput_score\tstatus")
-    for s in smiles:
-        m = mol(s)
-        canonical = enumerator.Canonicalize(m)
-        status = enumerator.Enumerate(m).status.name
-        print(f"{s}\t{Chem.MolToSmiles(canonical)}\t{score(canonical)}\t{score(m)}\t{status}")
-
-
 if __name__ == "__main__":
-    commands = {"parity": parity, "tautomer": tautomer}
+    commands = {"parity": parity}
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     commands[sys.argv[1]](sys.argv[2:])

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1
+
+### Changed
+
+- Tautomer normalisation and hydrogen folding come from [tautome-rs](https://github.com/commons-research/tautome-rs), which holds the search this crate carried, so every program that needs a canonical tautomer applies the same rule.
+- `Molecule::smiles()` keeps the stereochemistry of atoms and double bonds the chosen tautomer leaves unchanged, and is written in its perceived aromatic form. Substructure keys do not read either, so Fingerprints are unchanged by this.
+- A search that reaches its caps is repeated until it keeps the tautomer it returns, so normalising a normalised molecule changes nothing. This changes the canonical tautomer of a few capped molecules, such as some porphyrins and lantibiotics.
+
 ## 0.4.0
 
 ### Changed (breaking)

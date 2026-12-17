@@ -942,7 +942,7 @@ fn lotus_groups_with_aromatic_shifts_give_one_fingerprint_on_and_rdkits_canonica
 const FORMS: &[(&str, Counts, &[&str])] = &[
     (
         "KSFOVUSSGSKXFI",
-        &[(12, 4), (16, 28), (17, 4), (18, 9), (19, 34), (20, 5)],
+        &[(12, 4), (16, 28), (17, 4), (18, 10), (19, 34), (20, 6)],
         &[
             r#"CC1=C(C2=CC3=NC(=CC4=C(C(=C(N4)C=C5C(=C(C(=N5)C=C1N2)C=C)C)C=C)C)C(=C3CCC(=O)O)C)CCC(=O)O"#,
             r#"CC1=C(C2=CC3=C(C(=C(N3)C=C4C(=C(C(=N4)C=C5C(=C(C(=N5)C=C1N2)C)CCC(=O)O)CCC(=O)O)C)C=C)C)C=C"#,
