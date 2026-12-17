@@ -1,4 +1,5 @@
 //! Reference values computed with the Python Biosynfoni package (RDKit backend), default version `full_1103`.
+//! Regenerate with `uv run scripts/rdkit_reference.py parity`.
 
 pub struct Case {
     pub smiles: &'static str,
